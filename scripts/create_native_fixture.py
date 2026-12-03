@@ -1,10 +1,11 @@
 """Disposable, clearly labeled native Excel selector test. Never sent to Slack."""
 import copy
+import tempfile
 from pathlib import Path
 from briefing.excel import ingest
 from tests.test_pipeline import fixture
 
-path=Path('/private/tmp/daily_briefing_validation_ONLY.xlsx')
+path=Path(tempfile.gettempdir())/'daily_briefing_validation_ONLY.xlsx'
 if path.exists():
     path.unlink()
 first=fixture()

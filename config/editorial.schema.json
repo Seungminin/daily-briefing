@@ -1,0 +1,271 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "research": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "difference": {
+            "type": "string"
+          },
+          "relevance": {
+            "type": "string"
+          },
+          "idea": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "published_date": {
+            "type": "string"
+          },
+          "institution": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "doi": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "github_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scores": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "relevance": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "novelty": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "recency": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "applicability": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              }
+            },
+            "required": [
+              "relevance",
+              "novelty",
+              "recency",
+              "applicability"
+            ]
+          }
+        },
+        "required": [
+          "field",
+          "title",
+          "summary",
+          "difference",
+          "relevance",
+          "idea",
+          "source_url",
+          "published_date",
+          "institution",
+          "type",
+          "doi",
+          "github_url",
+          "scores"
+        ]
+      },
+      "maxItems": 3
+    },
+    "news": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "market_impact": {
+            "type": "string"
+          },
+          "ai_analysis": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "published_at": {
+            "type": "string"
+          },
+          "institution": {
+            "type": "string"
+          },
+          "record_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "title",
+          "summary",
+          "market_impact",
+          "ai_analysis",
+          "source_url",
+          "published_at",
+          "institution",
+          "record_type"
+        ]
+      }
+    },
+    "calendar": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "event_time": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "importance": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_time",
+          "region",
+          "event",
+          "importance",
+          "source_url",
+          "status"
+        ]
+      }
+    },
+    "korea_base_rate": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "indicator": {
+              "type": "string"
+            },
+            "unit": {
+              "type": "string"
+            },
+            "observed_at": {
+              "type": "string"
+            },
+            "previous_observed_at": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "source_url": {
+              "type": "string"
+            },
+            "instrument": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "value": {
+              "type": "number"
+            },
+            "previous_value": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "indicator",
+            "unit",
+            "observed_at",
+            "previous_observed_at",
+            "source",
+            "source_url",
+            "instrument",
+            "status",
+            "value",
+            "previous_value"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "collection_errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "indicator": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "indicator",
+          "error"
+        ]
+      }
+    }
+  },
+  "required": [
+    "research",
+    "news",
+    "calendar",
+    "korea_base_rate",
+    "collection_errors"
+  ]
+}

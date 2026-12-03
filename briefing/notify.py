@@ -114,12 +114,12 @@ def claim(day, kind):
             snapshot=ROOT/'data/briefings'/(day+'.json')
             if snapshot.exists():
                 from .slack_layout import fallback
-                result['fallback_message']=fallback(json.loads(snapshot.read_text()),legacy_messages)
+                result['fallback_message']=fallback(json.loads(snapshot.read_text(encoding='utf-8')),legacy_messages)
             image=ROOT/'outputs/infographics'/day/'market.png'
             audit=image.parent/'audit.json'
             if image.exists() and audit.exists() and snapshot.exists():
                 from .infographic import model
-                if json.loads(audit.read_text()).get('digest')==model(json.loads(snapshot.read_text()))['digest']:
+                if json.loads(audit.read_text(encoding='utf-8')).get('digest')==model(json.loads(snapshot.read_text(encoding='utf-8')))['digest']:
                     result['image_path']=str(image)
         if kind=='news':
             parent=db.execute("SELECT receipt FROM deliveries WHERE day=? AND kind='market'",(day,)).fetchone()

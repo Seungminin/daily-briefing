@@ -1,99 +1,102 @@
 # AI Daily Briefing
 
-매일 08:30 Asia/Seoul에 **기존 Codex 자동화 ID 3 하나**가 실행한다. 연구·기술 동향은 비공개 `#daily-paper`, 시장·금융 뉴스는 비공개 `#daily-news`로 보낸다. 새 스케줄은 만들지 않는다.
+한국 시간 매일 08:30에 연구 동향과 금융시장 브리핑을 생성한다. Windows 작업 스케줄러가 Python runner를 실행하고, runner가 조사·해석에만 ChatGPT 로그인 기반 `codex exec`를 사용한다. 시세 수집, 검증, Excel 누적 저장, 1920×1080 PNG 생성과 Slack Bot API 전송은 코드가 처리한다. Slack·Excel·Figma·Codex 데스크톱 앱은 필요하지 않다.
 
-## 구성
+현재 이전 단계에서는 기존 Mac 예약을 유지한다. Windows 실제 실행과 중복 방지 검증 후 Mac 예약을 정지하고 Windows 작업 하나를 활성화한다. **두 컴퓨터를 동시에 운영하지 않는다.** 서버 설치·전환 절차는 [Windows 가이드](docs/WINDOWS_DEPLOYMENT.md), 검증 상태는 [이전 테스트 보고서](docs/MIGRATION_TEST_REPORT.md)를 따른다.
 
-- `briefing/collect.py`: Yahoo Finance 시세, FRED 국채·정책금리 수집. 실패한 값은 만들지 않는다.
-- `skills/research-briefing`, `skills/market-briefing`: Codex가 웹 원문을 열어 연구·뉴스·일정·한국 기준금리를 확인하고 분석한다.
-- `briefing/validate.py`: 필수 필드, URL, 날짜, 관측 cutoff, 중복과 유한 숫자를 검증한다.
-- `briefing/excel.py`: openpyxl 누적 원본 Table과 날짜 선택 Dashboard. 원자적 파일 교체 및 쓰기 잠금.
-- `briefing/notify.py`: Slack 메시지와 SQLite 전송 원장. 플러그인 우선, 환경변수 Webhook 대체.
-- `skills/excel-reporting`, `skills/slack-notification`: 저장·전송·복구 절차.
+## 실행 구조
 
-Codex가 조사·해석을 담당하므로 별도 OpenAI API 키는 필요 없다. 수집기는 새 스케줄이나 백그라운드 프로세스를 설치하지 않는다. 로컬 자동화가 실행될 때 컴퓨터와 Codex 앱이 실행 중이어야 한다.
+| 모듈 | 역할 |
+|---|---|
+| `briefing/runner.py` | 실행 잠금, 단계별 로그, Codex 조사 호출, 중단 지점 재개 |
+| `briefing/collect.py` | Yahoo Finance/FRED 시세·관측일·실제 history 수집 |
+| `automation_prompt.txt`, `config/editorial.schema.json` | 조사 기준과 AI의 JSON 출력 스키마 |
+| `briefing/validate.py` | 필수값·URL·날짜·숫자·중복 검증 |
+| `briefing/storage.py` | 기존 파일 보호, 동시 편집 감지, 백업, 원자적 저장 |
+| `briefing/excel.py`, `excel_ui.py` | 기존 Table·날짜 선택형 Dashboard·18pt 이상 디자인 |
+| `briefing/infographic.py`, `templates/market/` | Figma 기반 고정 가로형 4/1/4 금융 터미널 PNG |
+| `briefing/notify.py`, `bot.py` | 영속 outbox와 봇 메시지·이미지 전송 |
+| `scripts/runtime_bundle.py` | 운영 데이터 체크섬 백업·이전 (인증정보 제외) |
 
-## 실행
+Plugin 연결은 서버 실행의 전제 조건이 아니다. 연구·시장은 네이티브 웹 검색을 쓰고 Slack은 Bot API를 사용한다. Figma는 디자인 변경 시에만 필요하다. `skills/`의 5개 스킬은 저장소 내에 유지하며 Windows 설치 시 사용자 Codex skills 폴더에 복사한다.
 
-프로젝트 디렉터리에서 Python 3.10+와 `requirements.txt`를 사용한다. 현재 확인된 Python은 아래 경로이며 openpyxl이 포함돼 있다.
+## 설치와 설정
 
-```sh
-/Users/seungmin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3 -m briefing history
-/Users/seungmin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3 -m briefing collect-market
-/Users/seungmin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3 -m briefing ingest data/YYYY-MM-DD-verified.json
-/Users/seungmin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3 -m briefing status --date YYYY-MM-DD
-```
-
-수집 JSON은 `data/raw/`에 저장된다. Codex는 원문을 확인한 연구·뉴스·일정과 한국 기준금리를 합쳐 `data/YYYY-MM-DD-verified.json`을 만든다. `scripts/prepare_initial.py`는 2026-12-03 최초 검증 자료 조립용이며 매일 실행하지 않는다.
-
-## 입력 JSON
-
-최상위: `briefing_date`(YYYY-MM-DD KST), `as_of`(시간대 포함 실제 cutoff), `started_at`(실제 시작), `research`, `market`, `news`, `calendar`, `collection_errors`.
-
-- Research: `field`, `title`, `summary`, `difference`, `relevance`, `idea`, `source_url`, `github_url`(확인됐을 때), `published_date`, `institution`, `type`, `doi`(있을 때), `scores`.
-- scores: `relevance`, `novelty`, `recency`, `applicability`, 각 0–100. 가중치는 35/25/20/20%. 실제 논문의 우열 측정값이 아닌 선정 판단이다.
-- Market: `indicator`, `value`, `previous_value`, `unit`, `observed_at`, `previous_observed_at`, `source`, `source_url`, `instrument`, `status`. 날짜만 공개된 관측은 YYYY-MM-DD로 보존한다. 시각이 있으면 ISO 8601 시간대를 명시한다. 금리는 퍼센트 수준(예: 3.25), 상대 등락률은 Excel에서 계산한다.
-- News: `field`, `title`, `summary`(사실), `market_impact`, `ai_analysis`(해석), `source_url`, `published_at`(날짜 또는 시간대 포함 시각), `institution`, `record_type`.
-- record_type: `news`(뉴스 3건), `analysis`(시장 연결과 국내 영향), `risk`, `checkpoint`, `concept`.
-- Calendar: `event_time`(시간대 포함), `region`, `event`, `importance`, `source_url`, `status`. KST 날짜가 Briefing Date와 같은 이벤트만 저장한다.
-- collection_errors: `{ "indicator": "대상", "error": "확인되지 않은 이유" }` 목록. 미확인을 0이나 성공으로 바꾸지 않는다.
-
-실제 최초 입력은 `data/2026-12-03-verified.json`에서 볼 수 있다. 연구는 24시간 우선, 7일→최대 30일로 확장하고 선정 수를 억지로 채우지 않는다. 뉴스는 확인된 최신 자료를 우선한다.
-
-## Excel 사용
-
-출력은 `config.json`의 workbook 경로에 있는 `daily_briefing.xlsx`다. 첫 화면은 Dashboard이며 **D5의 날짜 목록**으로 조회한다. 새 브리핑 저장 시 기본 날짜를 최신으로 재설정하고, 선택 가능한 실제 날짜 목록도 갱신한다.
-
-Dashboard는 Research / Market / News / Calendar / Automation Log의 Excel Table을 FILTER·INDEX·XLOOKUP 수식으로 조회한다. AA6의 SORT·UNIQUE 날짜 계산과 별도로, Data Validation은 저장 시 갱신하는 실제 날짜 범위를 참조해 Excel의 잘못된 spill 이름 복구 문제를 피한다. 동적 배열 함수를 지원하는 Excel 환경이 필요하다. 원본 시트는 필터와 헤더 고정을 제공한다. 링크는 원본의 네이티브 하이퍼링크 및 선택 날짜에 맞는 Dashboard HYPERLINK다.
-
-기존 원본 행은 덮어쓰지 않는다. 같은 날짜 재실행 시 시장 지표별 첫 검증 스냅샷과 이미 저장한 연구·뉴스를 유지한다. 연구는 DOI/정규화 URL, 뉴스는 URL과 발표일 또는 뉴스 식별자로 중복을 막는다. 같은 공식 URL에서 새 발표가 나오는 경우도 보존한다. 시장은 날짜+지표, 일정은 날짜+시각+지역+이벤트로 식별한다. 매 시도는 Automation Log에 별도 기록한다. 데이터 정정은 별도 승인된 버전 정정으로 처리하며 전송 원장을 지워서 재발송하지 않는다.
-
-**Excel 파일을 닫은 뒤 자동화를 실행한다.** 사용 중인 파일은 쓰지 않으며 기존 파일을 보존하고 실패를 기록한다. 사용자 편집용 노란 셀은 Automation Log의 Manual Minutes, Review Minutes, Time Use다. 직접 측정한 값만 입력한다. 0분은 유효한 측정값이며 빈칸은 미측정이다. Saved Minutes는 두 분 단위 값이 있을 때만 계산한다.
-
-원유·금은 공급자가 제공하는 근월물 선물이며 현물로 표시하지 않는다. 금리 데이터의 관측일은 발표일과 다를 수 있다. 한국 기준금리 변화는 이전 금리 변경 결정 대비다. 일자만 제공되는 FRED 관측에 가상의 발표 시각을 붙이지 않는다. 과거 cutoff 재실행은 당시 보관한 스냅샷을 사용해야 하며, 최신 수정된 FRED 자료로 과거 시점 가용성을 주장하지 않는다.
-
-## Slack 전송과 재실행
-
-`ingest`는 두 개의 모바일용 요약을 `outbox/`와 SQLite 원장에 준비한다. 다음 절차를 Codex가 수행한다.
+Python 3.11+, Node.js LTS, Git, Codex CLI가 필요하다. Windows는 `scripts/windows/Setup.ps1`을 실행한다. macOS 수동 설치 예:
 
 ```sh
-python -m briefing claim --date YYYY-MM-DD --kind research
-# send:true일 때만 반환된 channel_id와 message를 Slack Plugin으로 전송
-python -m briefing ack --date YYYY-MM-DD --kind research --receipt '실제 Slack 메시지 URL'
-python -m briefing claim --date YYYY-MM-DD --kind market
-# 두 번째 전송의 실제 응답 확인
-python -m briefing ack --date YYYY-MM-DD --kind market --receipt '실제 Slack 메시지 URL'
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+npm ci --ignore-scripts
+npx playwright install chromium
+cp .env.example .env
+chmod 600 .env
 ```
 
-날짜/유형별 `ready → inflight → sent` 상태를 사용한다. 성공한 메시지는 다시 보내지 않는다. 전송 도중 중단되면 `uncertain`으로 기록하고 채널에서 `DB-YYYY-MM-DD-research` / `DB-YYYY-MM-DD-market`을 확인한다. 이미 있으면 실제 permalink로 ack한다. 없다고 단정할 수 없는 상황에서 자동 재전송하지 않는다. SQLite와 Slack은 하나의 트랜잭션이 아니므로 응답 불명확 시 exactly-once를 보장한다고 주장하지 않는다.
+`.env`에 `SLACK_BOT_TOKEN`, `SLACK_PAPER_ID`(daily-paper), `SLACK_NEWS_ID`(daily-news)를 로컬에서 설정한다. 선택적인 `SLACK_TEAM_ID`는 워크스페이스 검증용이다. 봇은 해당 두 비공개 채널에 참여해야 하며 `chat:write`, `files:write` 권한을 사용한다. 기존 개인 계정 Plugin 전송은 사용하지 않는다.
 
-플러그인을 사용할 수 없을 때만 `.env.example`의 두 Webhook 환경변수를 사용한다. 각 Webhook은 실제 대상 채널로 연결돼 있어야 한다. 실제 비밀 값은 코드·Git·채팅·로그에 넣지 않는다. `python -m briefing webhook --date ... --kind ...`도 같은 원장을 사용한다.
+`BRIEFING_WORKBOOK_PATH`는 **기존** Google Drive 동기화 Excel의 OS별 절대경로다. 예: `G:/My Drive/daily-briefing/daily_briefing.xlsx`. 서비스/로그오프 운영에서는 실제 디스크의 **미러링된 경로**를 권장한다. 스트리밍 드라이브는 Drive 앱이 없으면 이용할 수 없다. 빈 값은 `config.json`의 프로젝트 상대경로 `outputs/daily_briefing.xlsx`를 쓴다. 저장소에 초기 Excel은 포함되지 않으므로 기존 운영 파일을 먼저 이전한다.
 
-## 검증 및 로그
+`BRIEFING_CODEX_MODEL`은 계정이 실제 사용할 수 있는 모델을 지정한다. 기본은 config.json의 모델이다. 모델 목록에 보이는 것만으로 실행 권한이 검증된 것은 아니다. `scripts/codex_smoke.py`가 성공해야 한다. `BRIEFING_CODEX_PATH`, `BRIEFING_NODE_PATH`, `BRIEFING_CHROME_PATH`는 선택 사항이며 보통 PATH와 Playwright Chromium을 사용한다. Pretendard는 `assets/fonts/`에 포함돼 렌더링 때 로컬 로드된다.
+
+```sh
+codex login --device-auth
+codex login status
+python -m briefing.doctor
+python scripts/codex_smoke.py
+python -m briefing bot-auth
+python -m briefing.runner                 # 조사·저장·렌더, Slack 발송 안 함
+python -m briefing.runner --deliver       # 같은 스냅샷으로 봇 전송까지
+python -m briefing status --date YYYY-MM-DD
+```
+
+가상환경 Python을 사용한다. Windows의 실제 명령은 가이드에 있다. runner는 API 키를 AI 프로세스에 넘기지 않고 `forced_login_method="chatgpt"`를 적용한다. 사용량 소진·인증 실패·모델 접근 제한을 로그에 구분하고 유료 API로 전환하지 않는다. 계정 정책/사용량 한도는 여전히 적용된다.
+
+## 연구와 시장 기준
+
+연구는 P2P/Marketplace Lending, 신용·위험·사기탐지, tabular/foundation models, 합성 데이터, GAN/VAE/diffusion, 불균형·증강, Transformer/Mamba/MoE/Multi-task, feature/representation learning, 시계열·변동성, decision-focused learning·포트폴리오·금융 AX를 중심으로 인접 방법론과 기업 사례까지 확장한다. 최근24시간→7일→최대30일, 관련성35/참신성25/최신성20/적용성20%로 최대3개를 고른다. 중복 후보나 부족한 자료를 억지로 채우지 않는다.
+
+시장 지표는 KOSPI/KOSDAQ, S&P500/NASDAQ/Dow, Nikkei/Hang Seng, USD/KRW·USD/JPY·USD/CNY·EUR/USD, VIX·Dollar Index, WTI·Brent·Gold 선물, US Treasury2Y/10Y, 미국 정책금리 하단·상단, 한국 기준금리다. 값·이전값·관측일·출처·지연/휴장 상태를 보존한다. 금리는 % 수준 및 bp 변화로 처리한다. 한국 기준금리는 매일 한국은행 공식 자료를 확인한다. 주요뉴스3개, 시장 연결/국내 영향, 위험요인, 체크포인트, 금융 개념 및 공식 KST 당일 경제 일정을 제공한다. 사실과 AI 해석을 구분한다. 확인되지 않은 값은 오류/미확인으로 남긴다.
+
+## JSON과 재실행
+
+AI는 스키마에 맞는 research, news, calendar, korea_base_rate, collection_errors만 반환한다. 원래 시세 숫자를 덮어쓸 수 없다. runner는 코드로 수집한 market과 합쳐 검증한 뒤 `data/briefings/YYYY-MM-DD.json`을 일별 고정 스냅샷으로 보관한다. Excel/Slack/이미지는 모두 이를 사용한다. 이후 재실행은 AI 조사 없이 고정 스냅샷에서 재개한다.
+
+완성 입력은 briefing_date(YYYY-MM-DD), as_of(시간대 포함 cutoff), started_at, research, market, news, calendar, collection_errors를 가진다. 상세 필드와 점수는 `config/editorial.schema.json`, 원래 시세 필드는 `briefing/collect.py`, 전체 검증은 `briefing/validate.py`를 참조한다. 추가 뉴스 record_type은 news/analysis/risk/checkpoint/concept다. 뉴스·발표가 cutoff 이후면 거절한다.
+
+```sh
+python -m briefing collect-market
+python -m briefing history
+python -m briefing render data/briefings/YYYY-MM-DD.json
+python -m briefing ingest data/briefings/YYYY-MM-DD.json
+python -m briefing bot-send --date YYYY-MM-DD --kind research
+python -m briefing bot-send --date YYYY-MM-DD --kind market
+python -m briefing bot-send --date YYYY-MM-DD --kind news
+```
+
+전송 원장의 ready→inflight→sent와 uncertain을 유지한다. sent는 재발송하지 않고 inflight/uncertain은 자동 재시도하지 않는다. 실제 API 성공의 파일ID/메시지 timestamp와 제공된 permalink를 보관한다. 응답이 불확실하면 Slack 채널 기록과 대조한 뒤 수동 ack로 조정한다. SQLite와 Slack 간 exactly-once 트랜잭션을 보장한다고 주장하지 않는다. 전송 상태 파일을 삭제하지 않는다.
+
+Research→daily-paper. 시장 PNG+요약→daily-news. 뉴스·분석은 업로드 응답에 실제 parent timestamp가 있으면 스레드로, 없으면 같은 채널에 한 번 게시하며 threaded=false를 남긴다. 기존 결합 market가 이미 sent인 날짜에는 news를 소급 추가하지 않는다. 간단한 테스트는 `python -m briefing bot-test --id UNIQUE_KEY`, 전체 아침 형식은 `python -m briefing bot-preview --id UNIQUE_KEY --snapshot data/briefings/YYYY-MM-DD.json`을 사용하며 같은 키로 반복해도 성공한 메시지는 다시 보내지 않는다. 알림은 휴대폰 수신 확인과 API 게시 성공을 구분한다.
+
+## Excel 보호와 Google Drive
+
+Dashboard, Research, Market, News, Economic Calendar, Automation Log의 기존 구조·수식·표·차트·18pt 이상 Pretendard를 유지한다. D5는 실제 날짜 선택, 신규 날짜 저장 시 최신 기본 날짜/목록을 갱신한다. 원본 Table은 누적하고 날짜+지표, DOI/정규화 URL, 뉴스 식별자, 일정 식별자로 중복을 방지한다. Manual Minutes/Review Minutes/Time Use는 사용자 실측값만 입력하며 공란은 미측정이다.
+
+기존 파일을 다시 디자인하거나 초기화하지 않는다. 원본은 최초 이전 시 바이트 그대로 복사한다. 지정 파일이 없으면 새 빈 파일을 만들지 않는다. Excel 임시 잠금, 실행 중복, 동시 변경과 인식 가능한 충돌 사본을 검사한다. 변경 전 SHA-256 백업을 프로젝트 outputs/backups에 저장하고 검증한 임시 xlsx를 원자적으로 교체한다. 다른 컴퓨터의 Drive 동기화와 로컬 잠금은 분산 트랜잭션이 아니므로 **서버 단일 writer**, 다른 기기에서는 읽기 전용을 지킨다. Excel에서 열고 편집한 상태로 자동화하지 않는다.
+
+`state/workbook-sync.json`은 로컬 저장 성공과 cloud_sync=Unverified를 구분한다. Drive 오류/오프라인은 기존 파일·로컬 백업을 보호하고 runner 오류에 기록한다. Drive 앱이 종료돼 미러링 파일의 로컬 저장만 성공한 경우 원격 동기화 완료를 확인할 수 없다. 동기화 누락/정지는 Drive 앱 상태에서 확인해야 하며, 코드가 원격 성공을 추정하지 않는다.
+
+## 시각화와 로그
+
+Figma 디자인을 코드 템플릿으로 유지한다: 상단4카드, 중단1개3행 테이블, 하단4패널. 1920×1080 한 장, 타이틀42px/KPI56px/등락28px. 실제 시각별 history만 sparkline에 사용하며 원본이 부족하면 생략한다. `audit.json`에서 기하구조, 폰트, 잘림/넘침0, 숫자 바인딩을 검사한다. 렌더 실패는 완료로 숨기지 않고 전송 전에 중단한다. [디자인](design/README.md)을 참고한다.
+
+`logs/runner.jsonl`, `state/last-run.json`에 실제 시작/종료·수집수·단계 상태·오류를 기록한다. 실측하지 않은 시간 절감 항목은 null이다. CLI는 최대35분, 작업 스케줄러는 최대2시간으로 제한한다. 강제 중단 이후 inflight는 원장을 확인한 뒤 재개한다. 같은 날 모든 기존 항목이 sent면 조사·저장·전송을 모두 생략한다.
 
 ```sh
 python -m unittest discover -s tests -v
+python scripts/runtime_bundle.py export outputs/migration/runtime.zip
+# 서버에서 .env를 별도로 준비하고, 기존 Excel을 동기화한 후:
+python scripts/runtime_bundle.py restore C:/secure-transfer/runtime.zip
 ```
 
-단위 테스트는 임시 디렉터리의 명시적 검증용 자료만 사용한다. 실제 출력에 검증용 데이터를 넣지 않는다. 테스트 범위는 미래·오래된 자료/NaN 거절, DOI·URL 정규화, 날짜를 넘는 중복 방지, 시도별 실행 로그, 측정값 보존과 유효한 0, Excel Table·필터·링크·bp 수식, 전송 예약·성공·응답 불확실 시 재발송 방지다. Excel 저장 파일의 수식·스타일 검사 및 실제 Excel 테스트 결과는 `TEST_REPORT.md`에 기록한다.
-
-실행 오류는 `logs/errors.jsonl`, 전송 상태는 `state/deliveries.sqlite3`, 보관된 일별 JSON은 `data/briefings/`에 있다. 이 파일들을 삭제하면 실행/중복 이력을 잃는다. 현재 실행은 공식 일정 확인이 부족한 항목을 누락 사유와 함께 남기는 부분 성공일 수 있다.
-
-## UI v2 — 금융시장 이미지와 18pt Excel
-
-채널은 사용자 재확인에 따라 기존 두 개를 유지한다. 새 날짜는 Research / 시장 PNG와 3줄 요약 / 뉴스·분석 3개 메시지를 준비하며 뉴스는 시장 메시지 스레드에 게시한다. 기존 날짜에 이미 보낸 결합 메시지는 소급 분리하거나 재전송하지 않는다. Slack 플러그인이 이미지 업로드를 지원하므로 별도 Token은 필요하지 않다.
-
-검증 JSON → `python -m briefing render <JSON>` → `python -m briefing ingest <JSON>` → 종류별 claim → Plugin 업로드/메시지 → ack 순서다. 렌더 오류면 기록 후 ingest와 텍스트 대체를 진행한다. Figma는 초기 디자인/수정에만 쓰고 일별 실행에서는 호출하지 않는다. 새로운 스킬은 `skills/market-infographic/SKILL.md`다.
-
-Figma 원본, 컴포넌트/프레임 식별자, 폰트 대체 사유와 코드 전환 방식은 `design/README.md`에 있다. 코드 템플릿은 `templates/market/`, 렌더러는 `scripts/render_market.mjs`, Python 단일 원본 모델은 `briefing/infographic.py`다. 렌더 산출물/수치 감사는 `outputs/infographics/YYYY-MM-DD/`에 저장한다. 실제 과거 history가 2개 미만이면 sparkline을 생성하지 않는다.
-
-Excel은 전체 콘텐츠 18pt 이상 Pretendard, 메인 제목 26pt, 섹션 22pt, 날짜 선택 20pt다. Dashboard 기존 조회 수식과 원본 위치를 유지하고 우측 K3부터 KPI/차트를 추가했다. 상단 시장 KPI 링크나 이름 상자의 K3로 이동할 수 있다. 축적 관측 날짜가 2개 이상이면 KOSPI 추이 차트를 생성한다. 기간은 선택 날짜까지다. 없는 과거 관측을 만들어 채우지 않는다.
-
-Market의 분류, News의 시장 요인·체크포인트, Calendar의 이전/예상/실제/시장 영향, Automation Log의 수집·연구·시장·이미지 단계 상태는 기존 컬럼 뒤에 추가된다. 이전 데이터의 미확인 값은 공란이다. `outputs/backups/pre-ui-daily_briefing.xlsx`는 개선 전 백업이다. 이전 10pt 스타일 검증 결과는 과거 버전의 기록이며 UI v2 결과는 `UI_TEST_REPORT.md`를 따른다.
-
-추가 환경변수는 선택 사항이다. `BRIEFING_CHROME_PATH`는 다른 환경의 Chrome 경로, `BRIEFING_UPLOAD_URL`은 Plugin이 반환한 일회성 signed URL 전달용이다. 비밀 Token을 생성·저장하지 않는다. Webhook은 기존 두 환경변수를 유지하며 이미지 대신 텍스트로 대체한다. 설치된 Playwright와 Chrome 외에 유료 서비스나 CDN은 없다.
-
-
-## 고정 가로형 출력 (최신 사용자 지시)
-
-금융시장 이미지는 참고 이미지의 상단4카드 / 중단1테이블(3행) / 하단4패널 구성을 따른 **1920×1080 PNG 한 장**이다. 기존 세로형은 사용하지 않는다. 제목42px, KPI56px, 변화28px이며 데이터가 많아도 폰트를 줄이거나 패널을 쌓지 않는다. Figma 원본은 design/README.md, 실제 템플릿은 templates/market/render.js와 style.css다. 스케줄과 두 Slack 채널, Excel 누적 구조는 유지한다. 매일 데이터와 실제 과거 그래프 점만 바뀌며 패널 위치는 고정이다.
+이전 zip은 Git에 올리지 않으며 인증정보를 포함하지 않는다. SHA-256 manifest와 SQLite backup API를 사용하고 기존 서버 파일이 다른 경우 덮어쓰기를 거절한다. 로그·누적 데이터는 개인정보를 포함할 수 있으므로 안전한 로컬 전송으로만 이전한다. `.env`, 데이터, outbox/state/logs, 출력, 가상환경은 Git 추적에서 제외한다.

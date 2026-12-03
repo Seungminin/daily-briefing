@@ -1,6 +1,5 @@
 import contextlib
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import os
@@ -14,15 +13,43 @@ ROOT = Path(__file__).resolve().parents[1]
 KST = ZoneInfo("Asia/Seoul")
 
 
+def load_env(path=None):
+    """Literal dotenv values; never execute shell expressions or override process env."""
+    path = Path(path or ROOT / '.env')
+    if path.exists():
+        for line in path.read_text(encoding='utf-8-sig').splitlines():
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            key, sep, value = line.partition('=')
+            key, value = key.strip(), value.strip()
+            if not sep or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key):
+                raise ValueError('Invalid environment file entry (value redacted)')
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+                value = value[1:-1]
+            os.environ.setdefault(key, value)
+
+
 def now():
     return dt.datetime.now(KST)
 
 
 def config():
-    return json.loads((ROOT / "config.json").read_text())
+    load_env()
+    value = json.loads((ROOT / "config.json").read_text(encoding='utf-8'))
+    for kind, env in [('research', 'SLACK_PAPER_ID'), ('market', 'SLACK_NEWS_ID')]:
+        if os.environ.get(env):
+            value['slack_channels'][kind]['id'] = os.environ[env]
+    return value
 
 
 def workbook_path():
+    load_env()
+    if os.environ.get('BRIEFING_WORKBOOK_PATH'):
+        path = Path(os.path.expandvars(os.environ['BRIEFING_WORKBOOK_PATH'])).expanduser()
+        if not path.is_absolute():
+            raise ValueError('BRIEFING_WORKBOOK_PATH must be absolute on this operating system')
+        return path
     return ROOT / config()["workbook"]
 
 
@@ -62,7 +89,7 @@ def atomic_json(path, obj):
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, temp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=".json")
     try:
-        with os.fdopen(handle, "w") as stream:
+        with os.fdopen(handle, "w", encoding='utf-8') as stream:
             json.dump(obj, stream, ensure_ascii=False, indent=2)
             stream.flush()
             os.fsync(stream.fileno())
@@ -73,12 +100,38 @@ def atomic_json(path, obj):
 
 
 @contextlib.contextmanager
+def file_lock(path):
+    """Nonblocking kernel lock. Process exit releases it; no stale PID deletion."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a+b') as stream:
+        if os.name == 'nt':
+            import msvcrt
+            stream.seek(0)
+            if not stream.read(1):
+                stream.write(b'0'); stream.flush()
+            stream.seek(0)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise RuntimeError('Another process holds the operation lock') from None
+        else:
+            import fcntl
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError('Another process holds the operation lock') from None
+        try:
+            yield
+        finally:
+            if os.name == 'nt':
+                stream.seek(0); msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream, fcntl.LOCK_UN)
+
+
 def project_lock():
-    state = ROOT / "state"
-    state.mkdir(exist_ok=True)
-    with (state / "pipeline.lock").open("a") as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
-        yield
+    return file_lock(ROOT / 'state/pipeline.lock')
 
 
 def local_datetime(text):

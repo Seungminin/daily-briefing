@@ -4,7 +4,7 @@ from runpy import run_path
 from zipfile import ZipFile
 import os
 from briefing.common import workbook_path
-HELPERS = Path('/Users/seungmin/.codex/plugins/cache/openai-primary-runtime/spreadsheets/26.1130.10127/skills/spreadsheets/container_tools')
+HELPERS = Path(os.environ['BRIEFING_NATIVE_HELPERS'])  # optional development-only tool
 h = run_path(str(HELPERS/'set_default_font.py'))
 p = workbook_path()
 with ZipFile(p) as src:

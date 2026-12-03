@@ -1,0 +1,12 @@
+목적: 이 ai-daily-briefing 저장소를 항상 켜진 Windows 서버에서 매일 오전 08:30(Asia/Seoul)에 무인 실행하려고 한다. Mac에서 Slack 봇 메시지·시장 PNG 전송과 휴대폰 알림 수신, Google Drive의 My Drive/daily-briefing/daily_briefing.xlsx 업로드까지 확인했다.
+
+먼저 README.md, docs/WINDOWS_DEPLOYMENT.md, docs/MIGRATION_TEST_REPORT.md와 현재 코드·.env의 설정 여부를 확인하라. 인증정보는 출력하지 마라. 필요한 실제 작업을 수행하고 결과를 보고하라.
+
+1) git pull --ff-only 후 scripts/windows/Setup.ps1로 Python venv, Node/Playwright Chromium, 폰트·스킬을 설치/검증한다.
+2) 내가 별도로 이전한 runtime zip에서 누적 Excel·data·outbox·state를 안전하게 복원한다. 기존 상태를 초기화하거나 다른 Excel을 덮어쓰지 않는다.
+3) Google Drive의 실제 미러링 경로를 BRIEFING_WORKBOOK_PATH에 설정한다. 기존 xlsx 디자인·수식·18pt+·날짜 선택 Dashboard와 누적 데이터를 유지한다. 로컬 저장과 원격 동기화 완료는 구분한다.
+4) 이 서버 운영 계정으로 codex login 및 scripts/codex_smoke.py를 확인한다. Mac에서는 로그인은 됐지만 exec가 model_access 오류였으므로 이 서버에서도 실제 호출 성공을 검증한다. 지원 모델·CLI 버전을 점검하되 API 키나 별도 OpenAI API 과금으로 우회하지 않는다.
+5) 전체 파이프라인을 실제 검증한다. Research→daily-paper, 시장 PNG·뉴스 분석→daily-news로 봇이 전송한다. 기존 claim/ack/uncertain·중복 방지를 보존한다. sent는 재발송하지 않는다. 명시적인 테스트만 별도 고유 키로 한 번 보내도 된다.
+6) 검증 후 Windows 작업 스케줄러의 AI-Daily-Briefing 한 개를 매일 08:30 KST로 구성한다. Mac 예약은 서버 검증과 최종 데이터 대조가 끝날 때까지 유지한다. 전환 시 Mac 예약을 먼저 비활성화하고 Windows 작업을 활성화·실행해 검증한다. 기존 Mac 예약을 이 환경에서 변경할 수 없으면 내가 처리할 정확한 단계를 알려주고 중복 운영하지 않는다.
+
+연구 선정 기준·시장 지표·Figma 기반1920×1080 상단4/중단1/하단4 템플릿을 변경하지 않는다. 직접 할 수 없는 로그인/Windows 암호 등만 요청하고, 성공·실패·남은 항목을 실제 로그로 보고하라.

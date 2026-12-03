@@ -290,26 +290,31 @@ def setup_dashboard(wb):
 
 
 def atomic_save(wb, path):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if (path.parent / ("~$" + path.name)).exists():
-        raise RuntimeError("Close the target workbook in Excel before the pipeline writes it")
-    descriptor, temp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=".xlsx")
-    os.close(descriptor)
-    try:
-        wb.save(temp)
-        with open(temp, "rb") as stream:
-            os.fsync(stream.fileno())
-        os.replace(temp, path)
-    finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
+    from .storage import save
+    save(wb, path)
+
+
+def _load(path):
+    from .storage import fingerprint
+    before = fingerprint(path)
+    wb = load_workbook(path) if path.exists() else create_workbook()
+    if fingerprint(path) != before:
+        raise RuntimeError('Workbook changed while loading')
+    wb._briefing_source_hash = before
+    return wb
 
 
 def ingest(payload, path=None, failures=None):
+    from .storage import transaction
+    path = Path(path or workbook_path())
+    with transaction(path):
+        return _ingest(payload, path, failures)
+
+
+def _ingest(payload, path=None, failures=None):
     attempt_start = now().replace(tzinfo=None)
     path = Path(path or workbook_path())
-    wb = load_workbook(path) if path.exists() else create_workbook()
+    wb = _load(path)
     day = dt.date.fromisoformat(payload["briefing_date"])
     added = {name: 0 for name in SCHEMAS if name != "Automation Log"}
     existing_research = table_rows(wb, "Research")
@@ -397,7 +402,7 @@ def ingest(payload, path=None, failures=None):
     log = wb["Automation Log"]
     log.cell(row, 12, f'=IF(OR(J{row}="",K{row}=""),"",J{row}-K{row})')
     visual_path=__import__('briefing.common',fromlist=['ROOT']).ROOT/'outputs/infographics'/day.isoformat()/'status.json'
-    visual=json.loads(visual_path.read_text()) if visual_path.exists() else {}
+    visual=json.loads(visual_path.read_text(encoding='utf-8')) if visual_path.exists() else {}
     extra=['Success' if not payload.get('collection_errors') else 'Partial',
            'Generated' if payload.get('research') else 'No eligible sources',
            'Generated' if payload.get('market') else 'Failed',visual.get('status','Not run'),
@@ -409,8 +414,15 @@ def ingest(payload, path=None, failures=None):
 
 
 def update_delivery(day, status, error=None, path=None):
+    from .storage import transaction
     path = Path(path or workbook_path())
-    wb = load_workbook(path)
+    with transaction(path):
+        return _update_delivery(day, status, error, path)
+
+
+def _update_delivery(day, status, error=None, path=None):
+    path = Path(path or workbook_path())
+    wb = _load(path)
     ws = wb["Automation Log"]
     matching = [r for r in range(7, ws.max_row+1) if str(ws.cell(r, 2).value)[:10] == day]
     if not matching:

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';import path from 'node:path';import {pathToFileURL} from 'node:url';import {chromium} from 'playwright';import {render} from '../templates/market/render.js';
 const input=path.resolve(process.argv[2]),folder=path.dirname(input),data=JSON.parse(await fs.readFile(input));
 const html=path.join(folder,'market.html');await fs.writeFile(html,render(data));
-const b=await chromium.launch({executablePath:process.env.BRIEFING_CHROME_PATH||'/Applications/Google Chrome .app/Contents/MacOS/Google Chrome',headless:true});
+const b=await chromium.launch({...(process.env.BRIEFING_CHROME_PATH?{executablePath:process.env.BRIEFING_CHROME_PATH}:{}),headless:true});
 try{
  const p=await b.newPage({viewport:{width:1920,height:1080},deviceScaleFactor:1});await p.goto(pathToFileURL(html).href);await p.evaluate(()=>document.fonts.ready);
  const audit=await p.evaluate(()=>{

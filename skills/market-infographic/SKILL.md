@@ -3,7 +3,7 @@ name: market-infographic
 description: Render the existing Daily Briefing market snapshot as a fixed 1920x1080 landscape financial dashboard, verify its 4-card / 1-table / 4-panel structure and numbers, and provide the PNG for authorized Slack delivery.
 ---
 
-Project: `/Users/seungmin/Documents/ChatGPT/연구실 과제/ai-daily-briefing`.
+Locate the project from the current working directory containing config.json and briefing/.
 
 Use the existing validated daily JSON. Run `python -m briefing render data/YYYY-MM-DD-verified.json` before ingest. On retries use frozen `data/briefings/YYYY-MM-DD.json`. Rendering never calls Figma. Source frame and code mapping are documented in design/README.md.
 

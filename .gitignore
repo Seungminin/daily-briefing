@@ -11,3 +11,15 @@ outbox/
 data/raw/
 outputs/
 ~$*
+data/
+config/local*.json
+*.zip
+*.log
+.DS_Store
+Thumbs.db
+TEST_REPORT.md
+UI_TEST_REPORT.md
+LANDSCAPE_TEST_REPORT.md
+design/*data.json
+design/*model.json
+design/*formatted.json

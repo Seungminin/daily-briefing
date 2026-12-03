@@ -1,5 +1,5 @@
 """One validated editorial snapshot supplies every visual and Slack summary."""
-import hashlib,json,subprocess,math,datetime as dt
+import hashlib,json,subprocess,math,datetime as dt,os,shutil
 from pathlib import Path
 from .common import ROOT,atomic_json,now
 from .validate import validate
@@ -7,7 +7,7 @@ from .validate import validate
 def model(payload):
     validate(payload)
     history_path=ROOT/'data/visual-history'/(payload['briefing_date']+'.json')
-    overlay=json.loads(history_path.read_text()) if history_path.exists() else {}
+    overlay=json.loads(history_path.read_text(encoding='utf-8')) if history_path.exists() else {}
     rows=[]
     for item in payload.get('market',[]):
         r=dict(item);v=r['value'];prev=r.get('previous_value')
@@ -33,7 +33,8 @@ def model(payload):
 def generate(payload):
     data=model(payload);folder=ROOT/'outputs/infographics'/payload['briefing_date'];folder.mkdir(parents=True,exist_ok=True)
     atomic_json(folder/'input.json',data)
-    node='/Users/seungmin/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node'
+    node=os.environ.get('BRIEFING_NODE_PATH') or shutil.which('node')
+    if not node: raise RuntimeError('Node.js is not available on PATH')
     result=subprocess.run([node,str(ROOT/'scripts/render_market.mjs'),str(folder/'input.json')],cwd=ROOT,text=True,capture_output=True,timeout=90)
     if result.returncode:
         atomic_json(folder/'status.json',{'status':'Failed','time':now().isoformat(),'error':'Render failed; use text fallback'})

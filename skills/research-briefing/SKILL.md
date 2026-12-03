@@ -5,7 +5,7 @@ description: Select and verify daily research and technology developments releva
 
 # Research Briefing
 
-Use the project at `/Users/seungmin/Documents/ChatGPT/연구실 과제/ai-daily-briefing`.
+Locate the project from the current working directory containing config.json and briefing/.
 Read `README.md` for commands and JSON fields. Run `python -m briefing history` before selecting material.
 
 Search current primary sources: papers, authors, conferences, official company research blogs and financial-industry announcements. Cover P2P/Marketplace Lending, credit scoring, risk, fraud, tabular foundation models, synthetic data, GAN/VAE/diffusion, imbalance, augmentation, Transformer/Mamba/MoE/multi-task learning, features, representations, time series, volatility, decision-focused learning, portfolios and financial AX. Expand to useful new architectures, losses, input encodings, preprocessing and company applications rather than treating these terms as a whitelist.

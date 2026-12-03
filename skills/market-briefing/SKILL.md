@@ -5,7 +5,7 @@ description: Collect current global market observations and primary-source finan
 
 # Market Briefing
 
-Project: `/Users/seungmin/Documents/ChatGPT/연구실 과제/ai-daily-briefing`.
+Locate the project from the current working directory containing config.json and briefing/.
 Read `README.md` for CLI and JSON schema. Record the real run start, KST date and cutoff before collecting. Run `python -m briefing collect-market --as-of <ISO timestamp with +09:00>`. Network access may need the environment's normal approval mechanism. Never disable its restrictions.
 
 The collector covers KOSPI/KOSDAQ, S&P 500/NASDAQ/Dow, Nikkei/Hang Seng, USD/KRW, USD/JPY, USD/CNY, EUR/USD, VIX, DXY, WTI/Brent/gold futures, US 2Y/10Y yields and federal-funds target lower/upper bounds. Inspect `collection_errors`, verify failed series through official exchanges, central banks, Treasury/FRED or the named price provider, and add only genuinely verified observations. Check the Bank of Korea base-rate decision/history each day; an effective money-market rate is not a substitute for a policy rate. Remove a collection error only after that indicator is verified.
