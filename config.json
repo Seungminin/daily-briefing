@@ -1,0 +1,10 @@
+{
+  "timezone": "Asia/Seoul",
+  "automation_id": "3",
+  "schedule": "08:30",
+  "slack_channels": {
+    "research": {"name": "daily-paper", "id": "C0CP34MEBMF"},
+    "market": {"name": "daily-news", "id": "C0CNZ91F5QE"}
+  },
+  "workbook": "outputs/01a23a0a-2689-7a10-ba19-f89d7000587e/daily_briefing.xlsx"
+}

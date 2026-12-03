@@ -1,0 +1,12 @@
+const data=DATA;const root=await figma.getNodeByIdAsync('9:98');if(!root||root.type!=='FRAME')return {missing:true};
+const comp=await figma.getNodeByIdAsync('9:94');if(!comp||comp.type!=='COMPONENT')return {missingKpi:true};
+for(const n of comp.children){if(n.type==='TEXT')$fig.get(n.id).set({width:412,layoutSizingHorizontal:'FILL',textAutoResize:'HEIGHT'});}
+const top=root.children.find(n=>n.type==='FRAME'&&n.name==='Top / 4 KPI cards');if(!top)return {missingTop:true};
+const names=['KOSPI','S&P 500','NASDAQ','USD/KRW'];
+for(let i=0;i<names.length;i++){const slot=top.children[i];if(!slot||slot.type!=='FRAME')continue;const inst=slot.children.find(n=>n.type==='INSTANCE');if(inst)$fig.get(inst.id).set({props:{Label:names[i],Value:data[names[i]].value,Change:data[names[i]].change}});const old=slot.children.find(n=>n.type==='FRAME');if(old&&data[names[i]].svg)$fig.get(old.id).replace($fig.svg(data[names[i]].svg,{name:'Actual observed history',width:400,height:32,x:16,y:178,layoutPositioning:'ABSOLUTE'}));}
+const mid=root.children.find(n=>n.type==='FRAME'&&n.name==='KEY MARKET DRIVERS');if(mid){const signals=[data['US Treasury 10Y'].bp,data['USD/KRW'].pct,data.Gold.pct+' / '+data.VIX.pct];for(let i=0;i<3;i++){const row=mid.children[i+2];if(row&&row.type==='FRAME'){const text=row.children[2];if(text?.type==='TEXT')$fig.get(text.id).set({characters:signals[i]});}}}
+const bottom=root.children.find(n=>n.type==='FRAME'&&n.name==='Bottom / 4 market panels');if(!bottom)return {missingBottom:true};
+const eq=bottom.children[0];const eqNames=['KOSPI','KOSDAQ','S&P 500','NASDAQ','Dow Jones'];if(eq?.type==='FRAME')for(let i=0;i<5;i++){const row=eq.children[i+1];if(row?.type==='FRAME'&&row.children[1]?.type==='TEXT')$fig.get(row.children[1].id).set({characters:data[eqNames[i]].pct});}
+const groups=[['USD/KRW','USD/JPY','USD/CNY','EUR/USD','Dollar Index'],['US Treasury 2Y','US Treasury 10Y','US Policy','Korea Base Rate'],['WTI','Brent','Gold','VIX']];
+for(let g=0;g<3;g++){const panel=bottom.children[g+1];if(panel?.type!=='FRAME')continue;for(let i=0;i<groups[g].length;i++){const n=groups[g][i],row=panel.children[i+1];if(row?.type!=='INSTANCE')continue;const props=n==='US Policy'?{Value:data['US Policy Lower'].value.replace('%','')+'–'+data['US Policy Upper'].value,Change:data['US Policy Lower'].bp}:{Value:data[n].value,Change:g===1?data[n].bp:data[n].pct};$fig.get(row.id).set({props});}}
+await $fig.done();return {rootId:root.id,fixedKpis:4,fixedSignals:3,miniCharts:4};

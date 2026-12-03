@@ -1,0 +1,426 @@
+{
+  "KOSPI": {
+    "history": [
+      {
+        "observed_at": "2026-11-05",
+        "value": 5383.7998046875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-06",
+        "value": 5059.68994140625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-09",
+        "value": 5018.85009765625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-10",
+        "value": 5239.1298828125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-11",
+        "value": 5375.35986328125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-12",
+        "value": 5342.72998046875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-13",
+        "value": 5290.52978515625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-16",
+        "value": 5100.5,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-17",
+        "value": 4968.47998046875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-18",
+        "value": 5067.43994140625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-19",
+        "value": 5137.89013671875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-20",
+        "value": 4869.9599609375,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-23",
+        "value": 4708.5400390625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-24",
+        "value": 5006.02978515625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-25",
+        "value": 4697.509765625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-26",
+        "value": 4711.2099609375,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-27",
+        "value": 4915.68017578125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-30",
+        "value": 5221.169921875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-12-01",
+        "value": 5284.580078125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-12-02",
+        "value": 5348.85986328125,
+        "status": "Daily bar; session date"
+      }
+    ],
+    "source_url": "https://finance.yahoo.com/quote/%5EKS11/",
+    "cutoff": "2026-12-03T13:36:23.303269+09:00"
+  },
+  "S&P 500": {
+    "history": [
+      {
+        "observed_at": "2026-11-04",
+        "value": 7688.6201171875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-05",
+        "value": 7353.72998046875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-06",
+        "value": 7376.85986328125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-09",
+        "value": 7549.93994140625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-10",
+        "value": 7520.93017578125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-11",
+        "value": 7619.3798828125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-12",
+        "value": 7592.39990234375,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-13",
+        "value": 7561.669921875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-16",
+        "value": 7416.58984375,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-17",
+        "value": 7340.52978515625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-18",
+        "value": 7323.6298828125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-19",
+        "value": 7175.830078125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-20",
+        "value": 6910.39013671875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-23",
+        "value": 7237.169921875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-24",
+        "value": 7201.08984375,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-25",
+        "value": 7182.77978515625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-27",
+        "value": 7297.490234375,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-30",
+        "value": 7344.72998046875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-12-01",
+        "value": 7404.2001953125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-12-02",
+        "value": 7401.259765625,
+        "status": "Daily bar; session date"
+      }
+    ],
+    "source_url": "https://finance.yahoo.com/quote/%5EGSPC/",
+    "cutoff": "2026-12-03T13:36:23.303269+09:00"
+  },
+  "NASDAQ": {
+    "history": [
+      {
+        "observed_at": "2026-11-04",
+        "value": 25736.509765625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-05",
+        "value": 24315.0,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-06",
+        "value": 24579.4296875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-09",
+        "value": 25253.140625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-10",
+        "value": 25065.869140625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-11",
+        "value": 25466.189453125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-12",
+        "value": 25366.08984375,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-13",
+        "value": 25136.26953125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-16",
+        "value": 24509.759765625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-17",
+        "value": 24328.380859375,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-18",
+        "value": 24429.880859375,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-19",
+        "value": 23879.19921875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-20",
+        "value": 22617.73046875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-23",
+        "value": 24089.560546875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-24",
+        "value": 23733.5390625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-25",
+        "value": 23585.80078125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-27",
+        "value": 24129.5,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-30",
+        "value": 24479.2109375,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-12-01",
+        "value": 24800.05078125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-12-02",
+        "value": 24689.009765625,
+        "status": "Daily bar; session date"
+      }
+    ],
+    "source_url": "https://finance.yahoo.com/quote/%5EIXIC/",
+    "cutoff": "2026-12-03T13:36:23.303269+09:00"
+  },
+  "USD/KRW": {
+    "history": [
+      {
+        "observed_at": "2026-11-05",
+        "value": 1340.0699462890625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-06",
+        "value": 1356.3399658203125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-09",
+        "value": 1362.699951171875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-10",
+        "value": 1343.8399658203125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-11",
+        "value": 1341.9100341796875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-12",
+        "value": 1336.260009765625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-13",
+        "value": 1333.780029296875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-16",
+        "value": 1333.25,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-17",
+        "value": 1335.6700439453125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-18",
+        "value": 1333.010009765625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-19",
+        "value": 1330.4000244140625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-20",
+        "value": 1334.7900390625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-23",
+        "value": 1344.31005859375,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-24",
+        "value": 1341.02001953125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-25",
+        "value": 1342.6500244140625,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-26",
+        "value": 1342.969970703125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-27",
+        "value": 1343.530029296875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-11-30",
+        "value": 1331.469970703125,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-12-01",
+        "value": 1323.97998046875,
+        "status": "Daily bar; session date"
+      },
+      {
+        "observed_at": "2026-12-02",
+        "value": 1327.47998046875,
+        "status": "Daily bar; session date"
+      }
+    ],
+    "source_url": "https://finance.yahoo.com/quote/KRW%3DX/",
+    "cutoff": "2026-12-03T13:36:23.303269+09:00"
+  }
+}

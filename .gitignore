@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+.venv/
+node_modules
+state/
+logs/
+outbox/
+data/raw/
+outputs/
+~$*

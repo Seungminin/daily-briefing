@@ -1,0 +1,23 @@
+{
+  "display_information": {
+    "name": "Daily Briefing",
+    "description": "Daily research and financial briefings for daily-paper and daily-news",
+    "background_color": "#08111f"
+  },
+  "features": {
+    "bot_user": {
+      "display_name": "Daily Briefing",
+      "always_online": false
+    }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": ["chat:write", "files:write"]
+    }
+  },
+  "settings": {
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}
