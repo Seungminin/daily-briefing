@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import tempfile
 import zipfile
+from contextlib import closing
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from briefing.common import ROOT, file_lock, project_lock, workbook_path
@@ -26,7 +27,8 @@ def export(target):
         db=ROOT/'state/deliveries.sqlite3'
         if db.exists():
             copy=Path(temp)/'deliveries.sqlite3'
-            with sqlite3.connect(db) as source,sqlite3.connect(copy) as dest:source.backup(dest)
+            with closing(sqlite3.connect(db)) as source, closing(sqlite3.connect(copy)) as dest:
+                source.backup(dest)
             entries['state/deliveries.sqlite3']=copy.read_bytes()
         path=workbook_path()
         if not path.exists():raise RuntimeError('Accumulated workbook is missing')

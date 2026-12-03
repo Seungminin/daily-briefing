@@ -1,6 +1,7 @@
 import copy,json,tempfile,unittest
 from pathlib import Path
 from openpyxl import load_workbook
+from openpyxl.chart.data_source import AxDataSource, StrRef
 from briefing.infographic import model
 from briefing.excel import ingest,table_rows
 from test_pipeline import fixture
@@ -18,9 +19,18 @@ class PresentationTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as temp:
    path=Path(temp)/'test.xlsx';p=fixture();ingest(p,path)
    w=load_workbook(path);old=table_rows(w,'Research');oldformula=w['Dashboard']['C11'].value
+   w['Dashboard']['AD2'] = '=B19'
+   w['Dashboard']['D5'].number_format = r'yyyy\-mm\-dd'
+   w['Dashboard'].data_validations.dataValidation[0].formula1 = 'BriefingDates'
+   w['Dashboard']._charts[0].series[0].cat = AxDataSource(strRef=StrRef(f='Dashboard!$AD$2:$AD$8'))
+   w.save(path)
    p['briefing_date']='2026-12-04';p['as_of']='2026-12-04T08:30:00+09:00';p['calendar'][0]['event_time']='2026-12-04T22:30:00+09:00';ingest(p,path)
    w=load_workbook(path)
    self.assertEqual(table_rows(w,'Research'),old);self.assertEqual(w['Dashboard']['C11'].value,oldformula)
+   self.assertEqual(w['Dashboard']['AD2'].value, '=B19')
+   self.assertEqual(w['Dashboard']['D5'].number_format, r'yyyy\-mm\-dd')
+   self.assertEqual(w['Dashboard'].data_validations.dataValidation[0].formula1, 'BriefingDates')
+   self.assertEqual(w['Dashboard']._charts[0].series[0].cat.strRef.f, 'Dashboard!$AD$2:$AD$8')
    self.assertTrue(all(c.font.sz>=18 for s in w for row in s for c in row if c.value is not None))
    self.assertEqual(w['Dashboard']['D5'].font.sz,20)
    self.assertEqual(len(w['Dashboard']._charts),2)

@@ -61,24 +61,30 @@ def apply(wb,table_rows):
     ws['K7']='선택 날짜의 증시 등락률 · 0% 기준';ws['K7'].font=Font(name='Pretendard',size=18,bold=True)
     ws['AD1']='Indicator';ws['AE1']='상승';ws['AF1']='하락'
     for i,source in enumerate(range(19,26),2):
-        ws.cell(i,30,f'=B{source}&IF(COUNT(C{source})=0," (N/A)","")');ws.cell(i,31,f'=MAX(0,E{source})');ws.cell(i,32,f'=MIN(0,E{source})')
-    chart=BarChart();chart.type='bar';chart.grouping='stacked';chart.overlap=100;chart.title='국내외 증시 등락률';chart.x_axis.numFmt='0.0%';chart.x_axis.crosses='autoZero';chart.height=14;chart.width=25
-    chart.add_data(Reference(ws,min_col=31,max_col=32,min_row=1,max_row=8),titles_from_data=True);chart.set_categories(Reference(ws,min_col=30,min_row=2,max_row=8))
-    chart.series[0].graphicalProperties.solidFill='167044';chart.series[1].graphicalProperties.solidFill='B83B3B'
-    for series,color in zip(chart.series,['167044','B83B3B']):
-        series.invertIfNegative=False;series.graphicalProperties.line.solidFill=color
+        label = ws.cell(i, 30)
+        if label.value is None:
+            label.value = f'=B{source}&IF(COUNT(C{source})=0," (N/A)","")'
+        ws.cell(i, 31, f'=MAX(0,E{source})')
+        ws.cell(i, 32, f'=MIN(0,E{source})')
     from openpyxl.chart.text import RichText
     from openpyxl.drawing.text import Paragraph,ParagraphProperties,CharacterProperties,Font as DrawingFont
     def chart_text():return RichText(p=[Paragraph(pPr=ParagraphProperties(defRPr=CharacterProperties(latin=DrawingFont(typeface='Pretendard'),sz=1800)))])
-    chart.x_axis.delete=False;chart.y_axis.delete=False
-    chart.x_axis.tickLblPos='low';chart.y_axis.tickLblPos='nextTo'
-    chart.y_axis.numFmt='0.0%'
-    chart.x_axis.txPr=chart_text();chart.y_axis.txPr=chart_text();chart.legend.txPr=chart_text()
-    if chart.title:
+    chart = next((existing for existing in ws._charts if isinstance(existing, BarChart)), None)
+    ws._charts.clear()
+    if chart is None:
+        chart=BarChart();chart.type='bar';chart.grouping='stacked';chart.overlap=100;chart.title='국내외 증시 등락률';chart.x_axis.numFmt='0.0%';chart.x_axis.crosses='autoZero';chart.height=14;chart.width=25
+        chart.add_data(Reference(ws,min_col=31,max_col=32,min_row=1,max_row=8),titles_from_data=True);chart.set_categories(Reference(ws,min_col=30,min_row=2,max_row=8))
+        for series,color in zip(chart.series,['167044','B83B3B']):
+            series.graphicalProperties.solidFill=color;series.invertIfNegative=False;series.graphicalProperties.line.solidFill=color
+        chart.x_axis.delete=False;chart.y_axis.delete=False
+        chart.x_axis.tickLblPos='low';chart.y_axis.tickLblPos='nextTo'
+        chart.y_axis.numFmt='0.0%'
+        chart.x_axis.txPr=chart_text();chart.y_axis.txPr=chart_text();chart.legend.txPr=chart_text()
         for paragraph in chart.title.tx.rich.p:
             paragraph.pPr=ParagraphProperties(defRPr=CharacterProperties(latin=DrawingFont(typeface='Pretendard'),sz=1800))
-    chart.visible_cells_only=False
-    ws._charts.clear();ws.add_chart(chart,'K9')
+        chart.visible_cells_only=False
+        chart.anchor = 'K9'
+    ws.add_chart(chart)
     dates=sorted({r['Briefing Date'].date() if isinstance(r['Briefing Date'],dt.datetime) else r['Briefing Date'] for r in table_rows(wb,'Market')})
     ws['AH1']='Briefing Date';ws['AI1']='KOSPI'
     for i,day in enumerate(dates,2):

@@ -108,6 +108,14 @@ class MigrationTests(unittest.TestCase):
             root=Path(source);dest=Path(target);workbook=root/'original.xlsx';ingest(fixture(),workbook)
             (root/'.env').write_text('SLACK_BOT_TOKEN=NEVER_EXPORT')
             (root/'data/briefings').mkdir(parents=True);(root/'data/briefings/date.json').write_text('{"sample":1}')
+            payload = fixture()
+            day = payload['briefing_date']
+            channels = {'research': {'id': 'P'}, 'market': {'id': 'N'}}
+            with patch.object(notify, 'ROOT', root), patch.object(notify, 'config', return_value={'slack_channels': channels}):
+                notify.prepare(payload)
+                notify.claim(day, 'research')
+                notify.acknowledge(day, 'research', 'https://example.slack.com/archives/P/p1')
+                original_deliveries = notify.status(day)
             bundle=root/'runtime.zip'
             with patch.object(common,'ROOT',root),patch.object(runtime_bundle,'ROOT',root),patch.object(runtime_bundle,'workbook_path',return_value=workbook):
                 report=runtime_bundle.export(bundle)
@@ -119,6 +127,9 @@ class MigrationTests(unittest.TestCase):
             with patch.object(common,'ROOT',dest),patch.object(runtime_bundle,'ROOT',dest),patch.object(runtime_bundle,'workbook_path',return_value=dest/'daily.xlsx'):
                 runtime_bundle.restore(bundle);runtime_bundle.restore(bundle)
                 self.assertEqual(workbook.read_bytes(),(dest/'daily.xlsx').read_bytes())
+                with patch.object(notify, 'ROOT', dest):
+                    self.assertEqual(notify.status(day), original_deliveries)
+                    self.assertFalse(notify.claim(day, 'research')['send'])
                 (dest/'daily.xlsx').write_bytes(b'Do not overwrite')
                 with self.assertRaisesRegex(RuntimeError,'differs'):runtime_bundle.restore(bundle)
                 self.assertEqual((dest/'daily.xlsx').read_bytes(),b'Do not overwrite')

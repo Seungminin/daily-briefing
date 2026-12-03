@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import uuid
+from copy import copy
 from pathlib import Path
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -156,6 +157,10 @@ def select_formula(table, field, rank, condition=None, link=False):
 def setup_dashboard(wb):
     migrate(wb, SCHEMAS, TABLES)
     ws = wb["Dashboard"]
+    date_validation = next((rule for rule in ws.data_validations.dataValidation
+                            if rule.type == "list" and (rule.formula1 or "").lstrip("=") == "BriefingDates"
+                            and "D5" in rule), None)
+    date_style = copy(ws["D5"]._style) if date_validation is not None else None
     for source in wb:
         source.column_dimensions["A"].width = 2.83203125
         view = source.sheet_view
@@ -198,14 +203,15 @@ def setup_dashboard(wb):
     wb.defined_names.add(DefinedName("BriefingDates", attr_text=f"'Dashboard'!$AB$6:$AB${max(6,5+len(dates))}"))
     ws.column_dimensions["AA"].hidden = True
     ws.column_dimensions["AB"].hidden = True
-    ws.data_validations.dataValidation.clear()
-    validation = DataValidation(type="list", formula1="=BriefingDates", allow_blank=False)
-    validation.errorTitle = "브리핑 날짜 선택"
-    validation.error = "목록에 있는 실제 날짜를 선택하세요."
-    validation.showErrorMessage = True
-    validation.errorStyle = "stop"
-    ws.add_data_validation(validation)
-    validation.add(ws["D5"])
+    if date_validation is None:
+        ws.data_validations.dataValidation.clear()
+        validation = DataValidation(type="list", formula1="=BriefingDates", allow_blank=False)
+        validation.errorTitle = "브리핑 날짜 선택"
+        validation.error = "목록에 있는 실제 날짜를 선택하세요."
+        validation.showErrorMessage = True
+        validation.errorStyle = "stop"
+        ws.add_data_validation(validation)
+        validation.add(ws["D5"])
     section(ws, 8, "Research Briefing")
     headers(ws, 10, ["분야", "제목", "핵심 내용", "기존 기술과의 차별점", "연구 관련성", "연구 적용 아이디어", "원문 링크"])
     for rank, row in enumerate(range(11, 14), 1):
@@ -291,6 +297,8 @@ def setup_dashboard(wb):
                                     iterate=True, iterateCount=100, iterateDelta=0.001)
     from .excel_ui import apply
     apply(wb, table_rows)
+    if date_style is not None:
+        ws["D5"]._style = date_style
 
 
 def atomic_save(wb, path):

@@ -6,16 +6,19 @@ import os
 import sqlite3
 import urllib.parse
 import urllib.request
+from contextlib import closing, contextmanager
 from .common import ROOT, atomic_json, config, now
 
 
+@contextmanager
 def connect():
     (ROOT / "state").mkdir(exist_ok=True)
-    db = sqlite3.connect(ROOT / "state" / "deliveries.sqlite3", timeout=30)
-    db.row_factory = sqlite3.Row
-    db.execute("CREATE TABLE IF NOT EXISTS deliveries (day TEXT, kind TEXT, channel TEXT, status TEXT, message TEXT, digest TEXT, receipt TEXT, updated TEXT, PRIMARY KEY(day,kind))")
-    db.commit()
-    return db
+    with closing(sqlite3.connect(ROOT / "state" / "deliveries.sqlite3", timeout=30)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE IF NOT EXISTS deliveries (day TEXT, kind TEXT, channel TEXT, status TEXT, message TEXT, digest TEXT, receipt TEXT, updated TEXT, PRIMARY KEY(day,kind))")
+        db.commit()
+        with db:
+            yield db
 
 
 def short(text, length=180):
