@@ -120,6 +120,19 @@ def assemble(raw, ed, started):
     return validate(payload)
 
 
+def publish_research(record, payload=None, *, snapshot=None):
+    from .research_export import publish
+    from .validate import validate
+    try:
+        if snapshot is not None:
+            payload = validate(json.loads(snapshot.read_text(encoding='utf-8')))
+        publish(payload, workbook_path())
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        record.update(research_json='Failed', research_json_error=redact(str(exc)))
+    else:
+        record['research_json'] = 'Success'
+
+
 def run(deliver=False, existing_only=False):
     from .collect import collect_market
     from .validate import validate
@@ -137,10 +150,12 @@ def run(deliver=False, existing_only=False):
         try:
             with project_lock():
                 statuses = notify.status(day)
+                snapshot = ROOT / 'data/briefings' / (day + '.json')
                 if len(statuses) >= 2 and all(r['status']=='sent' for r in statuses):
+                    if snapshot.is_file():
+                        publish_research(record, snapshot=snapshot)
                     record['result'] = 'Already sent; no collection, AI or delivery repeated'
                     return record
-                snapshot = ROOT / 'data/briefings' / (day + '.json')
                 if snapshot.exists():
                     payload = validate(json.loads(snapshot.read_text(encoding='utf-8')))
                     record['collect'] = 'Archived snapshot'
@@ -168,6 +183,7 @@ def run(deliver=False, existing_only=False):
                 ingest_result = ingest(payload)
                 record['excel'] = 'Success'
                 record['added'] = ingest_result['added']
+                publish_research(record, payload)
                 notify.prepare(payload)
                 if deliver:
                     record['slack'] = 'Running'

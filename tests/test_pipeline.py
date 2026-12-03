@@ -111,7 +111,7 @@ class PipelineTests(unittest.TestCase):
             self.assertIn("UNIQUE",wb["Dashboard"]["AA6"].value)
             self.assertEqual(wb["Research"]["I7"].hyperlink.target,"https://example.com/paper")
             self.assertIn("*100",wb["Market"]["H7"].value)
-            self.assertEqual(wb["Market"].freeze_panes,"D7")
+            self.assertIsNone(wb["Market"].freeze_panes)
             self.assertIn("tblMarket",wb["Market"].tables)
 
     def test_delivery_claim_is_not_repeatable_and_ambiguous_stops(self):

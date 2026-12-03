@@ -10,6 +10,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.worksheet.views import Selection
 from openpyxl.formatting.rule import CellIsRule
 from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.workbook.properties import CalcProperties
@@ -88,7 +89,6 @@ def create_workbook():
         ws = wb.create_sheet(name)
         base_sheet(ws, name, len(columns) + 1)
         headers(ws, 6, columns)
-        ws.freeze_panes = "D7"
         for col, title in enumerate(columns, 2):
             letter = get_column_letter(col)
             ws.column_dimensions[letter].width = 20 if title in ("Briefing Date", "Published Date") else 27
@@ -158,6 +158,11 @@ def setup_dashboard(wb):
     ws = wb["Dashboard"]
     for source in wb:
         source.column_dimensions["A"].width = 2.83203125
+        view = source.sheet_view
+        if view.pane is not None and view.pane.state in ("frozen", "frozenSplit"):
+            view.pane = None
+            active = "D5" if source is ws else "A1"
+            view.selection = [Selection(activeCell=active, sqref=active)]
     # Refresh presentation formats on prior observations without changing data.
     for row in range(7, wb["Market"].max_row + 1):
         indicator = wb["Market"].cell(row, 3).value
@@ -277,7 +282,6 @@ def setup_dashboard(wb):
         if field == "Ended At":
             ws.cell(row, 4).number_format = "yyyy-mm-dd hh:mm"
     ws.print_area = "B2:I87"
-    ws.freeze_panes = "C8"
     for row in (11, 12, 13, 45, 46, 47):
         link_col = 8 if row < 20 else 7
         ws.cell(row, link_col).font = Font(name=FONT, size=10, color="0563C1", underline="single")
