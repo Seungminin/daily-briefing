@@ -1,0 +1,225 @@
+"""Single producer, Drive watcher, and a separate lane for approved actions."""
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from .state import Queue
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / 'runtime'
+KST = ZoneInfo('Asia/Seoul')
+LOG = logging.getLogger('shorts')
+FAILURES = {'rendering':'render_failed', 'posting':'review_uncertain',
+            'dispatching':'dispatch_uncertain', 'cancelling':'cancel_failed'}
+
+
+def load_env():
+    path = ROOT / '.env'
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding='utf-8-sig').splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        key, separator, value = line.partition('=')
+        key = key.strip()
+        if not separator or not re.fullmatch(r'SHORTS_[A-Z0-9_]+', key):
+            raise ValueError('Only SHORTS_* entries are supported in shorts/.env')
+        os.environ.setdefault(key, value.strip())
+
+
+def workbook_path():
+    path = Path(os.environ.get('SHORTS_WORKBOOK', ''))
+    if not path.is_absolute() or path.suffix.lower() != '.xlsx':
+        raise ValueError('Configure an absolute SHORTS_WORKBOOK path')
+    return path
+
+
+def ready_settings():
+    try:
+        workbook = workbook_path().is_file()
+    except ValueError:
+        workbook = False
+    env = os.environ
+    ids = env.get('SHORTS_APPROVERS', '').split(',')
+    repo = env.get('SHORTS_GITHUB_REPOSITORY', 'Seungminin/daily-briefing')
+    queue_repo = env.get('SHORTS_QUEUE_REPOSITORY', '')
+    return {
+        'workbook': workbook,
+        'slack_bot': env.get('SHORTS_SLACK_BOT_TOKEN', '').startswith('xoxb-'),
+        'slack_socket': env.get('SHORTS_SLACK_APP_TOKEN', '').startswith('xapp-'),
+        'slack_channel': bool(re.fullmatch(r'[CG][A-Z0-9]+', env.get('SHORTS_SLACK_CHANNEL_ID', ''))),
+        'slack_approvers': all(re.fullmatch(r'[UW][A-Z0-9]+', user.strip()) for user in ids),
+        'github_token': bool(env.get('SHORTS_GITHUB_TOKEN')),
+        'queue_repository': bool(re.fullmatch(r'[\w.-]+/[\w.-]+', queue_repo)) and queue_repo.casefold() != repo.casefold(),
+    }
+
+
+def atomic_json(path, value):
+    draft = path.with_suffix('.tmp')
+    with draft.open('w', encoding='utf-8') as stream:
+        json.dump(value, stream, ensure_ascii=False, indent=2)
+        stream.flush()
+        os.fsync(stream.fileno())
+    draft.replace(path)
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def safe_error(exc):
+    message = str(exc)
+    for key, value in os.environ.items():
+        if value and key.startswith('SHORTS_') and key.endswith('_TOKEN'):
+            message = message.replace(value, '[redacted]')
+    return f'{type(exc).__name__}: {message[:500]}'
+
+
+@contextmanager
+def instance_lock(root):
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / 'service.lock').open('a+b') as stream:
+        stream.seek(0)
+        if not stream.read(1):
+            stream.write(b'0')
+            stream.flush()
+        stream.seek(0)
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def scan(queue, workbook, day, *, fallback_delay=45, epoch=None):
+    from .intake import read_research
+    key = day.isoformat()
+    if queue.added_day(key):
+        return False
+    daily = workbook.parent / 'research_json' / f'{key}.json'
+    epoch = time.time() if epoch is None else epoch
+    if not daily.is_file() and (not workbook.is_file() or epoch - workbook.stat().st_mtime < fallback_delay):
+        return False
+    items = read_research(workbook, day)
+    if items is None:
+        return False
+    queue.add(items, day=key)
+    LOG.info('Drive %s ready, %s research items', key, len(items))
+    return True
+
+
+class Worker:
+    def __init__(self, queue, review, runtime=RUNTIME):
+        self.queue, self.review, self.runtime = queue, review, runtime
+
+    def run_one(self, eligible):
+        job = self.queue.claim(eligible)
+        if job is None:
+            return False
+        directory = self.runtime / 'videos' / job['video_id'] / f"v{job['version']}"
+        story_path = directory / 'story.json'
+        path = directory / 'video.mp4'
+        try:
+            if job['state'] == 'rendering':
+                from .editorial import build_story
+                from .production import produce
+                directory.mkdir(parents=True, exist_ok=True)
+                if story_path.is_file():
+                    story = json.loads(story_path.read_text(encoding='utf-8'))
+                else:
+                    previous = None
+                    if job['version'] > 1:
+                        prior = directory.parent / f"v{job['version'] - 1}" / 'story.json'
+                        previous = json.loads(prior.read_text(encoding='utf-8'))
+                    story = build_story(job['item'], directory / 'editorial',
+                                        feedback=job['feedback'], previous=previous)
+                    atomic_json(story_path, story)
+                if produce(story, directory).resolve() != path.resolve():
+                    raise RuntimeError('Unexpected video output path')
+                self.queue.rendered(job, digest(path))
+            elif job['state'] == 'posting':
+                if digest(path) != job['sha256']:
+                    raise RuntimeError('Video changed between rendering and review')
+                story = json.loads(story_path.read_text(encoding='utf-8'))
+                file_id, message_ts = self.review.send_preview(job, story, path)
+                self.queue.reviewed(job, file_id, message_ts)
+            elif job['state'] == 'dispatching':
+                from .github_queue import publish_approval
+                if not job['approved_by'] or digest(path) != job['sha256']:
+                    raise RuntimeError('Missing approval or video hash mismatch')
+                story = json.loads(story_path.read_text(encoding='utf-8'))
+                publish_approval(job['video_id'], job['version'], path, story,
+                                 expected_sha256=job['sha256'])
+                self.queue.finished(job, 'dispatched')
+            elif job['state'] == 'cancelling':
+                target = directory.parent.resolve()
+                videos = (self.runtime / 'videos').resolve()
+                if target.parent != videos or target.name != job['video_id']:
+                    raise RuntimeError('Cancellation target is outside the video directory')
+                if target.exists():
+                    shutil.rmtree(target)
+                for preview in self.queue.previews(job['video_id']):
+                    self.review.cancel_preview(preview)
+                self.queue.finished(job, 'cancelled')
+        except Exception as exc:
+            message = safe_error(exc)
+            self.queue.finished(job, FAILURES[job['state']], message)
+            LOG.error('%s v%s %s: %s', job['video_id'], job['version'], job['state'], message)
+        return True
+
+
+def daemon():
+    from .review import Review
+    settings = ready_settings()
+    missing = [key for key, ready in settings.items() if not ready]
+    if missing:
+        raise RuntimeError('Missing Shorts settings: ' + ', '.join(missing))
+    with instance_lock(RUNTIME):
+        queue = Queue(RUNTIME / 'state.sqlite3')
+        queue.recover()
+        env = os.environ
+        review = Review(queue, bot_token=env['SHORTS_SLACK_BOT_TOKEN'], app_token=env['SHORTS_SLACK_APP_TOKEN'],
+                        channel=env['SHORTS_SLACK_CHANNEL_ID'],
+                        approvers=[user.strip() for user in env['SHORTS_APPROVERS'].split(',')],
+                        team=env.get('SHORTS_SLACK_TEAM_ID'))
+        socket = review.connect()
+        worker = Worker(queue, review)
+        stop = threading.Event()
+
+        def production_loop():
+            while not stop.is_set():
+                if not worker.run_one(('queued', 'ready')):
+                    stop.wait(2)
+
+        producer = threading.Thread(target=production_loop, name='shorts-renderer', daemon=True)
+        producer.start()
+        next_scan = 0
+        try:
+            while True:
+                if not producer.is_alive():
+                    raise RuntimeError('Shorts producer stopped')
+                if time.monotonic() >= next_scan:
+                    try:
+                        scan(queue, workbook_path(), datetime.now(KST).date())
+                    except (OSError, ValueError) as exc:
+                        LOG.warning('Drive input is not ready: %s', safe_error(exc))
+                    next_scan = time.monotonic() + 15
+                if not worker.run_one(('approved', 'cancel_pending')):
+                    stop.wait(1)
+        finally:
+            stop.set()
+            socket.close()
+            producer.join(timeout=5)

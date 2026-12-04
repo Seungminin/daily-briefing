@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>AI 연구 쇼츠</title>
+  <link rel="stylesheet" href="./font.css">
+  <link rel="stylesheet" href="./composition.css">
+</head>
+<body>
+  <main id="research" data-composition-id="research" data-start="0" data-duration="__DURATION__"
+        data-width="1080" data-height="1920" data-no-timeline>
+    <header class="header">
+      <span class="mark" aria-hidden="true"></span>
+      <span>AI 연구 브리핑</span>
+    </header>
+    <section class="chapter">
+      <div id="chapter-label"></div>
+      <h1 id="heading"></h1>
+    </section>
+    <section id="illustration" class="illustration">
+      <canvas id="architecture" width="870" height="620" aria-hidden="true"></canvas>
+      <div id="node-labels" aria-hidden="true"></div>
+      <div id="summary"></div>
+    </section>
+    <section class="captions" aria-label="자막">
+      <span id="caption"></span>
+    </section>
+    <footer class="footer">
+      <div class="progress" aria-hidden="true"><span id="progress"></span></div>
+      <div id="source"></div>
+    </footer>
+    <audio id="narration" class="clip" src="./narration.wav" data-start="0"
+           data-duration="__DURATION__" data-track-index="0"></audio>
+  </main>
+  <script id="story-data" type="application/json">__RENDER_DATA__</script>
+  <script type="module" src="./composition.js"></script>
+</body>
+</html>

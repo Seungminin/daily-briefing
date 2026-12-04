@@ -1,0 +1,237 @@
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from shorts_agent.github_queue import Approval, GitHubQueue, QueueError, QueueState, publish_approval
+from shorts_agent.youtube_upload import SlackRejected, YouTube, process_upload
+
+
+VIDEO_ID = "abcdef0123456789abcdef01"
+YOUTUBE_ID = "Xyz01234567"
+VIDEO = b"approved media"
+SHA256 = hashlib.sha256(VIDEO).hexdigest()
+STORY = {
+    "title": "An open research question",
+    "description": "What the researchers found.",
+    "hashtags": ["#AIResearch", "#Shorts"],
+    "source_url": "https://example.org/paper",
+}
+MANIFEST = {
+    **STORY,
+    "video_id": VIDEO_ID,
+    "version": 2,
+    "sha256": SHA256,
+    "status": "approved",
+}
+
+
+class MemoryQueue:
+    def __init__(self, manifest=MANIFEST, media=VIDEO):
+        self.manifest = manifest
+        self.media = media
+        self.receipt = None
+        self.revision = 0
+
+    def state(self, video_id):
+        return QueueState(str(self.revision), self.manifest, self.receipt)
+
+    def read_media(self, video_id, head):
+        return self.media
+
+    def write_receipt(self, state, approval, receipt):
+        if state.head != str(self.revision):
+            return False
+        self.receipt = dict(receipt)
+        self.revision += 1
+        return True
+
+
+class UploadTests(unittest.TestCase):
+    def setUp(self):
+        self.approval = Approval(VIDEO_ID, 2, SHA256)
+        self.queue = MemoryQueue()
+        self.youtube = Mock()
+        self.youtube.access_token.return_value = "access-token"
+        self.youtube.upload.return_value = YOUTUBE_ID
+        self.slack = Mock()
+
+    def run_upload(self):
+        return process_upload(self.queue, self.approval, self.youtube, self.slack)
+
+    def test_worker_checks_latest_approval_and_actual_bytes(self):
+        for manifest, media in (
+            ({**MANIFEST, "version": 3}, VIDEO),
+            ({**MANIFEST, "status": "rejected"}, VIDEO),
+            ({**MANIFEST, "video_id": "0" * 24}, VIDEO),
+            ({**MANIFEST, "sha256": "0" * 64}, VIDEO),
+            (MANIFEST, b"unapproved media"),
+        ):
+            with self.subTest(manifest=manifest, media=media):
+                self.queue = MemoryQueue(manifest, media)
+                with self.assertRaises(QueueError):
+                    self.run_upload()
+                self.assertIsNone(self.queue.receipt)
+                self.youtube.access_token.assert_not_called()
+                self.youtube.upload.assert_not_called()
+                self.slack.assert_not_called()
+
+    def test_approval_is_rechecked_after_oauth(self):
+        def oauth():
+            self.queue.manifest = {**MANIFEST, "version": 3}
+            self.queue.revision += 1
+            return "access-token"
+
+        self.youtube.access_token.side_effect = oauth
+        with self.assertRaises(QueueError):
+            self.run_upload()
+        self.assertIsNone(self.queue.receipt)
+        self.youtube.upload.assert_not_called()
+
+    def test_youtube_failure_after_sending_remains_claimed_on_retry(self):
+        self.youtube.upload.side_effect = TimeoutError("response lost")
+        with self.assertRaises(QueueError):
+            self.run_upload()
+        with self.assertRaises(QueueError):
+            self.run_upload()
+        self.assertEqual(self.queue.receipt["status"], "uploading")
+        self.youtube.upload.assert_called_once()
+        self.slack.assert_not_called()
+
+    def test_claims_from_the_same_snapshot_are_distinct_git_commits(self):
+        first, second = MemoryQueue(), MemoryQueue()
+        self.queue = first
+        self.run_upload()
+        self.queue = second
+        self.run_upload()
+        self.assertNotEqual(first.receipt["attempt_id"], second.receipt["attempt_id"])
+        self.assertNotEqual(first.receipt["notification_attempt_id"], second.receipt["notification_attempt_id"])
+
+    def test_link_is_sent_after_upload_receipt_and_only_once(self):
+        def upload(manifest, media, token):
+            self.assertEqual(self.queue.receipt["status"], "uploading")
+            self.assertEqual(media, VIDEO)
+            return YOUTUBE_ID
+
+        def notify(link):
+            self.assertEqual(self.queue.receipt["youtube_id"], YOUTUBE_ID)
+            self.assertEqual(self.queue.receipt["status"], "notifying")
+            self.assertEqual(link, "https://www.youtube.com/watch?v=Xyz01234567")
+
+        self.youtube.upload.side_effect = upload
+        self.slack.side_effect = notify
+        self.assertEqual(self.run_upload(), YOUTUBE_ID)
+        self.assertEqual(self.run_upload(), YOUTUBE_ID)
+        self.assertEqual(self.queue.receipt["status"], "notified")
+        self.youtube.upload.assert_called_once()
+        self.slack.assert_called_once()
+
+    def test_definitive_slack_rejection_can_retry_without_uploading_again(self):
+        self.slack.side_effect = [SlackRejected("channel rejected the post"), None]
+        with self.assertRaises(SlackRejected):
+            self.run_upload()
+        self.assertEqual(self.queue.receipt["status"], "uploaded")
+        self.assertEqual(self.run_upload(), YOUTUBE_ID)
+        self.youtube.upload.assert_called_once()
+
+    def test_local_hash_mismatch_never_contacts_github(self):
+        with tempfile.TemporaryDirectory() as temp:
+            video = Path(temp) / "video.mp4"
+            video.write_bytes(b"changed after review")
+            with patch("shorts_agent.github_queue.GitHub") as api, self.assertRaises(QueueError):
+                publish_approval(VIDEO_ID, 2, video, STORY, expected_sha256=SHA256)
+        api.assert_not_called()
+
+    def test_queue_refuses_public_storage_before_writing(self):
+        api = Mock()
+        api.request.return_value = {"private": False, "default_branch": "main"}
+        with self.assertRaises(QueueError):
+            GitHubQueue(api, "Example/public-project", "video-queue")
+        api.request.assert_called_once_with("GET", "/repos/Example/public-project")
+
+    def test_queue_reads_the_branch_ref_and_only_fast_forwards_its_own_branch(self):
+        head = "a" * 40
+        updated = "d" * 40
+        path = "/repos/Example/private-queue"
+        api = Mock()
+        api.request.side_effect = [
+            {"private": True, "default_branch": "main"},
+            {"object": {"sha": head}},
+            {"type": "file", "encoding": "base64", "content": "cmVzZWFyY2gtc2hvcnRzLXF1ZXVlLXYxCg==\n"},
+            None,
+            None,
+            {"tree": {"sha": "b" * 40}},
+            {"sha": "c" * 40},
+            {"sha": updated},
+            {"object": {"sha": updated}},
+        ]
+        queue = GitHubQueue(api, "Example/private-queue", "video-queue")
+        state = queue.state(VIDEO_ID)
+        self.assertEqual(state.head, head)
+        self.assertTrue(queue.write_receipt(state, self.approval, {"status": "uploading"}))
+        self.assertEqual(api.request.call_args_list[1].args, ("GET", f"{path}/git/ref/heads/video-queue"))
+        self.assertEqual(api.request.call_args.args,
+                         ("PATCH", f"{path}/git/refs/heads/video-queue", {"sha": updated, "force": False}))
+
+    def test_queue_publishes_manifest_and_mp4_in_one_commit(self):
+        head, blob_sha, tree_sha, commit_sha = (character * 40 for character in "abcd")
+        api = Mock()
+        api.request.side_effect = [
+            {"private": True, "default_branch": "main"},
+            {"object": {"sha": head}},
+            {"type": "file", "encoding": "base64", "content": "cmVzZWFyY2gtc2hvcnRzLXF1ZXVlLXYxCg=="},
+            None,
+            None,
+            {"sha": blob_sha},
+            {"tree": {"sha": "e" * 40}},
+            {"sha": tree_sha},
+            {"sha": commit_sha},
+            {"object": {"sha": commit_sha}},
+        ]
+        queue = GitHubQueue(api, "Example/private-queue", "video-queue")
+        queue.publish(MANIFEST, VIDEO)
+        tree, commit, update = [call.args for call in api.request.call_args_list[-3:]]
+        paths = {entry["path"]: entry for entry in tree[2]["tree"]}
+        self.assertEqual(json.loads(paths[f"research-shorts/{VIDEO_ID}/approval.json"]["content"]), MANIFEST)
+        self.assertEqual(paths[f"research-shorts/{VIDEO_ID}/video.mp4"]["sha"], blob_sha)
+        self.assertEqual((commit[2]["tree"], commit[2]["parents"]), (tree_sha, [head]))
+        self.assertEqual(update[2], {"sha": commit_sha, "force": False})
+
+    def test_local_dispatch_uses_approved_hash_and_default_branch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            video = Path(temp) / "video.mp4"
+            video.write_bytes(VIDEO)
+            api = Mock()
+            api.request.return_value = {"default_branch": "main"}
+            queue = Mock()
+            config = {
+                "SHORTS_GITHUB_TOKEN": "example-token",
+                "SHORTS_GITHUB_REPOSITORY": "Example/code",
+                "SHORTS_QUEUE_REPOSITORY": "Example/private-queue",
+            }
+            with patch("shorts_agent.github_queue.GitHub", return_value=api), patch(
+                "shorts_agent.github_queue.GitHubQueue", return_value=queue
+            ):
+                inputs = publish_approval(VIDEO_ID, 2, video, STORY, environ=config)
+
+        self.assertEqual(inputs, {"video_id": VIDEO_ID, "version": "2", "sha256": SHA256})
+        queue.publish.assert_called_once_with(MANIFEST, VIDEO)
+        api.request.assert_called_with(
+            "POST", "/repos/Example/code/actions/workflows/research-shorts-upload.yml/dispatches",
+            {"ref": "main", "inputs": inputs},
+        )
+
+    def test_youtube_upload_sends_private_visibility(self):
+        youtube = YouTube("client", "secret", "refresh")
+        session = "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=fake"
+        with patch("shorts_agent.youtube_upload.request", side_effect=[
+            (b"", {"Location": session}),
+            (b'{"id":"Xyz01234567","status":{"privacyStatus":"private"}}', {}),
+        ]) as http:
+            self.assertEqual(youtube.upload(MANIFEST, VIDEO, "access-token"), YOUTUBE_ID)
+        setup, data = http.call_args_list
+        self.assertIn(b'"privacyStatus":"private"', setup.kwargs["body"])
+        self.assertEqual(data.args[:2], ("PUT", session))
+        self.assertEqual(data.kwargs["body"], VIDEO)

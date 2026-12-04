@@ -1,0 +1,200 @@
+import json
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from datetime import date, datetime
+from pathlib import Path
+from unittest.mock import patch
+
+from shorts_agent.editorial import SCENE_KINDS, build_story, validate_story
+from shorts_agent.intake import paper_id, read_research
+
+
+DAY = date(2026, 12, 4)
+SOURCE = 'https://arxiv.org/abs/2609.01234'
+ITEM = {'title': 'Tabular prediction', 'source_url': SOURCE, 'published_date': '2026-12-03'}
+
+
+def story_fixture():
+    return {
+        'title': '표 데이터 예측의 새로운 방법',
+        'description': '표 데이터 예측 실험의 조건과 결과를 소개합니다.',
+        'hashtags': ['#인공지능'],
+        'source_url': SOURCE,
+        'evidence': [
+            {'id': 'method', 'url': SOURCE, 'locator': '§ 3', 'claim': '모델은 표에 학습됩니다.'},
+            {'id': 'result', 'url': SOURCE, 'locator': 'Table 2', 'claim': '시험 데이터의 정확도는 88%였습니다.'},
+        ],
+        'scenes': [
+            {'kind': kind, 'heading': '표 데이터', 'narration': '표 데이터의 예측 방법을 알아봅니다.',
+             'caption': '표 데이터의 예측', 'source_ref': {'method': 'method', 'results': 'result'}.get(kind),
+             'visual_nodes': ['표 데이터', '예측 결과']}
+            for kind in SCENE_KINDS
+        ],
+    }
+
+
+class ReadResearchTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.workbook = Path(temporary.name) / 'briefing.xlsx'
+        self.export = self.workbook.parent / 'research_json' / f'{DAY}.json'
+        self.export.parent.mkdir()
+
+    def put_snapshot(self, items, day=DAY):
+        self.export.write_text(json.dumps({'briefing_date': str(day), 'research': items}), encoding='utf-8')
+
+    def put_workbook(self, *, completed, research=True):
+        from openpyxl import Workbook
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = 'Research'
+        headings = ['Briefing Date', 'Field', 'Title', 'Summary', 'Difference', 'Relevance', 'Idea',
+                    'Source URL', 'GitHub URL', 'Published Date', 'Institution', 'Type', 'DOI', 'Record ID']
+        for column, heading in enumerate(headings, 2):
+            sheet.cell(6, column, heading)
+        if research:
+            for row, day in enumerate([date(2026, 12, 2), DAY], 7):
+                for column, value in enumerate([day, 'AI', 'Workbook paper', '요약', '차별점', '관련성', '아이디어',
+                                                'https://arxiv.org/pdf/2609.01234v4.pdf', None, date(2026, 12, 3),
+                                                'Institution', 'Preprint', '10.48550/arXiv.2609.01234', None], 2):
+                    sheet.cell(row, column, value)
+        log = workbook.create_sheet('Automation Log')
+        for column, heading in enumerate(['Briefing Date', 'Run ID', 'Started At', 'Ended At', 'Collected Count',
+                                          'Briefing Status', 'Excel Status', 'Slack Status'], 2):
+            log.cell(6, column, heading)
+        for row, (day, status) in enumerate([(date(2026, 12, 3), 'Success'),
+                                            (DAY, 'Success' if completed else 'Failed')], 7):
+            for column, value in enumerate([day, 'test-id', None, datetime(2026, 12, 4, 9), 1,
+                                            'Partial', status, 'Pending'], 2):
+                log.cell(row, column, value)
+        workbook.save(self.workbook)
+
+    def test_dated_json_has_priority_over_workbook_and_latest(self):
+        self.put_workbook(completed=True)
+        self.put_snapshot([ITEM])
+        self.export.with_name('latest.json').write_text('{}', encoding='utf-8')
+        self.assertEqual(read_research(self.workbook, DAY)[0]['title'], ITEM['title'])
+
+    def test_confirmed_empty_snapshot_is_ready_without_workbook(self):
+        self.put_snapshot([])
+        self.assertEqual(read_research(self.workbook, DAY), [])
+
+    def test_limits_a_completed_day_to_three_unique_papers(self):
+        papers = [dict(ITEM, source_url=f'https://example.org/paper/{i}') for i in range(4)]
+        self.put_snapshot([papers[0], *papers])
+        items = read_research(self.workbook, DAY)
+        self.assertEqual([item['source_url'] for item in items],
+                         [paper['source_url'] for paper in papers[:3]])
+
+    def test_incomplete_day_stays_pending_even_with_research_rows(self):
+        self.put_snapshot([], day=date(2026, 12, 3))
+        self.put_workbook(completed=False)
+        self.assertIsNone(read_research(self.workbook, DAY))
+
+    def test_invalid_snapshot_waits_for_completed_workbook_then_reads_only_target(self):
+        self.export.write_text('{', encoding='utf-8')
+        self.put_workbook(completed=True)
+        original = self.workbook.read_bytes()
+        records = read_research(self.workbook, DAY)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['title'], 'Workbook paper')
+        self.assertEqual(records[0]['paper_id'], paper_id(ITEM))
+        self.assertEqual(records[0]['published_date'], '2026-12-03')
+        self.assertEqual(self.workbook.read_bytes(), original)
+
+    def test_completed_workbook_with_no_matching_rows_is_empty(self):
+        self.put_workbook(completed=True, research=False)
+        self.assertEqual(read_research(self.workbook, DAY), [])
+
+    def test_unavailable_workbook_stays_pending(self):
+        self.workbook.write_bytes(b'incomplete workbook download')
+        self.assertIsNone(read_research(self.workbook, DAY))
+
+    def test_doi_arxiv_and_marketing_variants_share_id(self):
+        first = paper_id(ITEM)
+        second = paper_id({'source_url': 'https://export.arxiv.org/html/2609.01234v3?utm_source=x'})
+        third = paper_id({'source_url': 'https://doi.org/10.48550/ARXIV.2609.01234'})
+        self.assertRegex(first, re.compile('^[a-f0-9]{24}$'))
+        self.assertEqual(first, second)
+        self.assertEqual(first, third)
+        self.assertEqual(paper_id({'source_url': 'https://dx.doi.org/10.1000/Sample'}),
+                         paper_id({'source_url': 'https://publisher.example/doi/10.1000/sample?utm_source=x'}))
+        self.assertNotEqual(first, paper_id({'source_url': 'https://arxiv.org/abs/2609.01235'}))
+
+
+class StoryTests(unittest.TestCase):
+    def test_validation_requires_order_and_result_evidence(self):
+        story = story_fixture()
+        self.assertIs(validate_story(story), story)
+        story['scenes'][3]['source_ref'] = 'missing'
+        with self.assertRaisesRegex(ValueError, 'evidence'):
+            validate_story(story)
+        story = story_fixture()
+        story['scenes'][0], story['scenes'][1] = story['scenes'][1], story['scenes'][0]
+        with self.assertRaisesRegex(ValueError, 'scene'):
+            validate_story(story)
+
+    def test_validation_rejects_evidence_from_another_paper(self):
+        story = story_fixture()
+        story['evidence'][1]['url'] = 'https://arxiv.org/abs/2609.01235'
+        with self.assertRaisesRegex(ValueError, 'primary paper'):
+            validate_story(story)
+
+    @patch('shorts_agent.editorial._codex_prefix', return_value=['codex.exe'])
+    @patch('shorts_agent.editorial.subprocess.run')
+    def test_revision_checks_web_activity_and_passes_feedback(self, run, _prefix):
+        previous = story_fixture()
+
+        def complete(command, **options):
+            self.assertIn('--ignore-user-config', command)
+            self.assertIn('--search', command)
+            self.assertIn('--ephemeral', command)
+            self.assertIn('forced_login_method="chatgpt"', command)
+            self.assertIn('한국어 표현을 간결하게', options['input'])
+            self.assertIn(previous['title'], options['input'])
+            self.assertNotIn('OPENAI_API_KEY', options['env'])
+            destination = Path(command[command.index('--output-last-message') + 1])
+            destination.write_text(json.dumps(story_fixture(), ensure_ascii=False), encoding='utf-8')
+            event = {'type': 'item.completed', 'item': {'type': 'web_search', 'query': SOURCE}}
+            return subprocess.CompletedProcess(command, 0, json.dumps(event), '')
+
+        run.side_effect = complete
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {'OPENAI_API_KEY': 'dummy'}):
+            result = build_story(ITEM, Path(temporary), feedback='한국어 표현을 간결하게', previous=previous)
+        self.assertEqual(result, story_fixture())
+
+    @patch('shorts_agent.editorial._codex_prefix', return_value=['codex.exe'])
+    @patch('shorts_agent.editorial.subprocess.run')
+    def test_story_without_a_completed_web_search_is_rejected(self, run, _prefix):
+        run.return_value = subprocess.CompletedProcess([], 0, '{}', '')
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(RuntimeError, 'web search'):
+                build_story(ITEM, Path(temporary))
+
+    @patch('shorts_agent.editorial._codex_prefix', return_value=['codex.exe'])
+    @patch('shorts_agent.editorial.subprocess.run')
+    def test_a_different_primary_paper_is_rejected(self, run, _prefix):
+        def complete(command, **_options):
+            story = story_fixture()
+            different = 'https://arxiv.org/abs/2609.01235'
+            story['source_url'] = different
+            for evidence in story['evidence']:
+                evidence['url'] = different
+            destination = Path(command[command.index('--output-last-message') + 1])
+            destination.write_text(json.dumps(story), encoding='utf-8')
+            event = {'type': 'item.completed', 'item': {'type': 'web_search', 'query': different}}
+            return subprocess.CompletedProcess(command, 0, json.dumps(event), '')
+
+        run.side_effect = complete
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(ValueError, 'different primary paper'):
+                build_story(ITEM, Path(temporary))
+
+
+if __name__ == '__main__':
+    unittest.main()

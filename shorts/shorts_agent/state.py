@@ -1,0 +1,134 @@
+"""Durable, versioned review state. External requests are claimed before sending."""
+import json
+import re
+import sqlite3
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+from .intake import canonical_paper_key
+
+
+WORK = {'queued': 'rendering', 'ready': 'posting',
+        'approved': 'dispatching', 'cancel_pending': 'cancelling'}
+ACTIONS = {'approve': 'approved', 'revise': 'queued', 'cancel': 'cancel_pending'}
+
+
+class Queue:
+    def __init__(self, path: Path):
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as db:
+            db.executescript('''
+                CREATE TABLE IF NOT EXISTS jobs (
+                    video_id TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1,
+                    state TEXT NOT NULL DEFAULT 'queued', item TEXT NOT NULL,
+                    feedback TEXT, sha256 TEXT, approved_by TEXT, error TEXT
+                );
+                CREATE TABLE IF NOT EXISTS previews (
+                    video_id TEXT NOT NULL, version INTEGER NOT NULL,
+                    file_id TEXT NOT NULL, message_ts TEXT NOT NULL,
+                    PRIMARY KEY(video_id, version)
+                );
+                CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS paper_aliases (alias TEXT PRIMARY KEY, video_id TEXT NOT NULL);
+            ''')
+
+    @contextmanager
+    def connect(self):
+        with closing(sqlite3.connect(self.path, timeout=5)) as db:
+            db.row_factory = sqlite3.Row
+            with db:
+                yield db
+
+    def added_day(self, day):
+        with self.connect() as db:
+            return db.execute('SELECT 1 FROM days WHERE day=?', (day,)).fetchone() is not None
+
+    def add(self, items, day=None):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for item in items:
+                key = item['paper_id']
+                if not re.fullmatch('[a-f0-9]{24}', key):
+                    raise ValueError('Invalid paper identifier')
+                aliases = ['id:' + key]
+                if item.get('source_url'):
+                    aliases.append(canonical_paper_key(item['source_url']))
+                marks = ','.join('?' for _ in aliases)
+                match = db.execute(f'SELECT video_id FROM paper_aliases WHERE alias IN ({marks}) LIMIT 1',
+                                   aliases).fetchone()
+                if match is None:
+                    db.execute('INSERT OR IGNORE INTO jobs (video_id, item) VALUES (?, ?)',
+                               (key, json.dumps(item, ensure_ascii=False)))
+                else:
+                    key = match['video_id']
+                db.executemany('INSERT OR IGNORE INTO paper_aliases VALUES (?, ?)',
+                               [(alias, key) for alias in aliases])
+            if day is not None:
+                db.execute('INSERT OR IGNORE INTO days VALUES (?)', (day,))
+
+    def claim(self, eligible=tuple(WORK)):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            slots = ','.join('?' for _ in eligible)
+            row = db.execute(f'SELECT * FROM jobs WHERE state IN ({slots}) ORDER BY rowid LIMIT 1',
+                             eligible).fetchone()
+            if row is None:
+                return None
+            job = dict(row)
+            job.update(state=WORK[job['state']], item=json.loads(job['item']))
+            db.execute('UPDATE jobs SET state=? WHERE video_id=?', (job['state'], job['video_id']))
+            return job
+
+    def rendered(self, job, digest):
+        if not re.fullmatch('[a-f0-9]{64}', digest):
+            raise ValueError('Invalid video hash')
+        with self.connect() as db:
+            db.execute("UPDATE jobs SET state='ready', sha256=? WHERE video_id=? AND version=? AND state='rendering'",
+                       (digest, job['video_id'], job['version']))
+
+    def reviewed(self, job, file_id, message_ts):
+        with self.connect() as db:
+            result = db.execute("UPDATE jobs SET state='review' WHERE video_id=? AND version=? AND state='posting'",
+                                (job['video_id'], job['version']))
+            if result.rowcount != 1:
+                raise RuntimeError('Review version changed while posting')
+            db.execute('''INSERT INTO previews VALUES (?, ?, ?, ?)
+                ON CONFLICT(video_id, version) DO UPDATE SET message_ts=excluded.message_ts''',
+                (job['video_id'], job['version'], file_id, message_ts))
+
+    def preview_uploaded(self, job, file_id):
+        with self.connect() as db:
+            db.execute('INSERT INTO previews VALUES (?, ?, ?, ?)',
+                       (job['video_id'], job['version'], file_id, ''))
+
+    def act(self, video_id, version, action, user, feedback=None, *, message_ts=None):
+        if action == 'revise' and not (feedback and feedback.strip()):
+            raise ValueError('Revision requires feedback')
+        with self.connect() as db:
+            row = db.execute('''UPDATE jobs SET state=?, feedback=?, approved_by=?,
+                version=version+?, sha256=CASE WHEN ? THEN NULL ELSE sha256 END
+                WHERE video_id=? AND version=? AND state='review'
+                AND (? IS NULL OR EXISTS (SELECT 1 FROM previews
+                    WHERE video_id=jobs.video_id AND version=jobs.version AND message_ts=?))''',
+                (ACTIONS[action], feedback, user if action == 'approve' else None,
+                 int(action == 'revise'), action == 'revise', video_id, version, message_ts, message_ts))
+            return row.rowcount == 1
+
+    def previews(self, video_id):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute('SELECT * FROM previews WHERE video_id=?', (video_id,))]
+
+    def finished(self, job, status, error=None):
+        with self.connect() as db:
+            db.execute('UPDATE jobs SET state=?, error=? WHERE video_id=? AND version=? AND state=?',
+                       (status, error, job['video_id'], job['version'], job['state']))
+
+    def recover(self):
+        with self.connect() as db:
+            db.executescript('''
+                UPDATE jobs SET state='queued' WHERE state='rendering';
+                UPDATE jobs SET state='review_uncertain' WHERE state='posting';
+                UPDATE jobs SET state='dispatch_uncertain' WHERE state='dispatching';
+                UPDATE jobs SET state='cancel_pending' WHERE state='cancelling';
+            ''')

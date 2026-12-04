@@ -1,0 +1,162 @@
+"""Slack Socket Mode review for a single channel and an explicit approver list."""
+import json
+import re
+from urllib.parse import urlsplit
+
+from slack_bolt import App
+from slack_bolt.adapter.socket_mode import SocketModeHandler
+from slack_sdk import WebClient
+from slack_sdk.errors import SlackApiError
+
+
+def text(value):
+    return {'type': 'plain_text', 'text': value}
+
+
+def action_key(value):
+    matched = re.fullmatch(r'([0-9a-f]{24}):([1-9]\d*)', value or '')
+    if not matched:
+        raise ValueError('Invalid review action')
+    return matched[1], int(matched[2])
+
+
+def source_link(url):
+    parsed = urlsplit(url)
+    if (parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username
+            or parsed.password or re.search(r'[<>|\s]', url)):
+        raise ValueError('Invalid paper source URL')
+    return f'<{url.replace("&", "&amp;")}|논문 원문>'
+
+
+def blocks(job, story, permalink):
+    key = f"{job['video_id']}:{job['version']}"
+    return [
+        {'type':'header', 'text':text(story['title'][:150])},
+        {'type':'section', 'text':{'type':'mrkdwn', 'text':(
+            f"버전 {job['version']} · SHA-256 `{job['sha256'][:12]}`\n"
+            f"{source_link(story['source_url'])} · <{permalink}|MP4 미리보기>"
+        )}},
+        {'type':'actions', 'elements':[
+            {'type':'button','action_id':'shorts_approve','text':text('비공개 업로드 승인'),
+             'style':'primary','value':key},
+            {'type':'button','action_id':'shorts_reject','text':text('거절 / 수정'),
+             'style':'danger','value':key},
+        ]},
+    ]
+
+
+def rejection_modal(key, message_ts):
+    return {
+        'type':'modal','callback_id':'shorts_rejection','title':text('영상 검수'),
+        'submit':text('확인'),'close':text('닫기'),
+        'private_metadata':json.dumps({'key':key,'message_ts':message_ts}),
+        'blocks':[
+            {'type':'input','block_id':'decision','label':text('처리 방법'),
+             'element':{'type':'static_select','action_id':'choice','options':[
+                {'text':text('제작 취소 및 영상 삭제'),'value':'cancel'},
+                {'text':text('수정 후 재검수 요청'),'value':'revise'},
+             ]}},
+            {'type':'input','optional':True,'block_id':'feedback','label':text('수정 사유'),
+             'element':{'type':'plain_text_input','action_id':'reason','multiline':True,'max_length':1200}},
+        ],
+    }
+
+
+class Review:
+    def __init__(self, queue, *, bot_token, app_token, channel, approvers, team=None, app=None):
+        self.queue, self.channel, self.team = queue, channel, team
+        self.approvers = frozenset(approvers)
+        self.app_token = app_token
+        self.app = app if app is not None else App(client=WebClient(token=bot_token, retry_handlers=[]))
+        self.app.action('shorts_approve')(self.approve)
+        self.app.action('shorts_reject')(self.reject)
+        self.app.view('shorts_rejection')(self.submit)
+
+    def authorized(self, body, *, require_channel=True):
+        user = (body.get('user') or {}).get('id')
+        team = (body.get('team') or {}).get('id') or body.get('team_id')
+        channel = (body.get('channel') or {}).get('id') or (body.get('container') or {}).get('channel_id')
+        return (user in self.approvers and (not self.team or team == self.team)
+                and (not require_channel or channel == self.channel))
+
+    def approve(self, ack, body, action, respond):
+        ack()
+        if not self.authorized(body):
+            respond(text='영상 승인 권한이 없습니다.', response_type='ephemeral')
+            return
+        video_id, version = action_key(action.get('value'))
+        message_ts = (body.get('message') or {}).get('ts')
+        if not message_ts:
+            return
+        queued = self.queue.act(video_id, version, 'approve', body['user']['id'], message_ts=message_ts)
+        respond(text='비공개 업로드를 요청했습니다.' if queued else '이미 처리됐거나 이전 버전입니다.',
+                response_type='ephemeral')
+
+    def reject(self, ack, body, action, client, respond):
+        ack()
+        if not self.authorized(body):
+            respond(text='영상 검수 권한이 없습니다.', response_type='ephemeral')
+            return
+        key = action.get('value')
+        action_key(key)
+        message_ts = (body.get('message') or {}).get('ts')
+        if message_ts:
+            client.views_open(trigger_id=body['trigger_id'], view=rejection_modal(key, message_ts))
+
+    def submit(self, ack, body, view):
+        if not self.authorized(body, require_channel=False):
+            ack(response_action='errors', errors={'decision':'영상 검수 권한이 없습니다.'})
+            return
+        meta = json.loads(view['private_metadata'])
+        video_id, version = action_key(meta['key'])
+        values = view['state']['values']
+        action = values['decision']['choice']['selected_option']['value']
+        feedback = values['feedback']['reason'].get('value')
+        if action == 'revise' and not (feedback and feedback.strip()):
+            ack(response_action='errors', errors={'feedback':'수정이 필요한 내용을 적어 주세요.'})
+            return
+        accepted = action in ('cancel','revise') and self.queue.act(
+            video_id, version, action, body['user']['id'], feedback, message_ts=meta['message_ts'])
+        if accepted:
+            ack()
+        else:
+            ack(response_action='errors', errors={'decision':'이미 처리됐거나 이전 버전입니다.'})
+
+    def connect(self):
+        identity = self.app.client.auth_test()
+        if not identity.get('bot_id') or (self.team and identity['team_id'] != self.team):
+            raise RuntimeError('Unexpected Slack bot workspace')
+        handler = SocketModeHandler(self.app, self.app_token)
+        handler.connect()
+        return handler
+
+    def send_preview(self, job, story, video):
+        client = self.app.client
+        title = story['title'][:150]
+        uploaded = client.files_upload_v2(file=str(video), filename=f"shorts-v{job['version']}.mp4",
+                                          title=title, channel=self.channel)
+        file = uploaded['files'][0]
+        self.queue.preview_uploaded(job, file['id'])
+        if not file.get('permalink'):
+            file = client.files_info(file=file['id'])['file']
+        shares = file.get('shares', {})
+        share = next((item for scope in shares.values() for item in scope.get(self.channel, [])), None)
+        thread = {'thread_ts':share['ts']} if share and share.get('ts') else {}
+        message = client.chat_postMessage(channel=self.channel, text=f'{title} · 영상 검수',
+                                          blocks=blocks(job, story, file['permalink']),
+                                          unfurl_links=False, unfurl_media=False, **thread)
+        return file['id'], message['ts']
+
+    def cancel_preview(self, preview):
+        actions = [
+            (self.app.client.files_delete, {'file': preview['file_id']}, {'file_not_found','file_deleted'}),
+        ]
+        if preview['message_ts']:
+            actions.append((self.app.client.chat_delete, {'channel': self.channel, 'ts': preview['message_ts']},
+                            {'message_not_found'}))
+        for action, args, ignoring in actions:
+            try:
+                action(**args)
+            except SlackApiError as exc:
+                if exc.response.get('error') not in ignoring:
+                    raise

@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["title", "description", "hashtags", "source_url", "evidence", "scenes"],
+  "properties": {
+    "title": {"type": "string"},
+    "description": {"type": "string"},
+    "hashtags": {"type": "array", "items": {"type": "string"}},
+    "source_url": {"type": "string"},
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "url", "locator", "claim"],
+        "properties": {
+          "id": {"type": "string"},
+          "url": {"type": "string"},
+          "locator": {"type": "string"},
+          "claim": {"type": "string"}
+        }
+      }
+    },
+    "scenes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "heading", "narration", "caption", "source_ref", "visual_nodes"],
+        "properties": {
+          "kind": {"type": "string", "enum": ["hook", "background", "method", "results", "application", "takeaway"]},
+          "heading": {"type": "string"},
+          "narration": {"type": "string"},
+          "caption": {"type": "string"},
+          "source_ref": {"type": ["string", "null"]},
+          "visual_nodes": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    }
+  }
+}

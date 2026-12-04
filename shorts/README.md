@@ -1,0 +1,60 @@
+# AI Research Shorts
+
+Windows에서 Drive의 연구 결과를 읽어 논문별 세로 영상을 만들고 `#daily-shorts`에서 검수받는 서비스다. Python과 Node 의존성, 작업 스케줄러, SQLite와 미디어 캐시는 모두 Shorts 전용이다. 평소에는 15초 간격으로 오늘 날짜의 JSON을 확인하며 Codex를 호출하는 시점은 제작과 수정 요청이다. 날짜별 JSON이 없으면 Excel의 해당 날짜 저장 기록을 확인한 뒤 Research 시트를 읽는다. 논문 ID는 날짜를 넘겨 중복 제거한다.
+
+## Windows 설치와 샘플
+
+저장소 루트에서 Python 3.12 이상의 설치본과 Node.js 22.19 이상을 사용한다. 아래 `py`는 설치한 Python의 전체 경로로 대체할 수 있다.
+
+```powershell
+py -3.12 -m venv shorts/.venv
+.\shorts\.venv\Scripts\python.exe -m pip install -r shorts/requirements.txt
+npm.cmd ci --prefix shorts/media --ignore-scripts
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File shorts/media/setup.ps1
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File shorts/windows/Install-Skills.ps1
+Copy-Item shorts/.env.example shorts/.env
+```
+
+`shorts/.env`는 현재 Windows 운영 계정과 SYSTEM만 읽을 수 있게 파일 권한을 설정한다. `SHORTS_WORKBOOK`에는 기존 Drive의 Excel 절대 경로를 넣는다. 예약 실행에서 Codex나 Node가 PATH에 없다면 `SHORTS_CODEX_PATH`와 `SHORTS_NODE`에 실제 실행 파일의 절대 경로를 넣는다. Windows 운영 계정의 `codex login status`로 ChatGPT 로그인 상태를 확인한다. CLI에 사용자 설정을 로드하지 않고 ChatGPT 로그인 방식을 강제한다.
+
+```powershell
+Set-Location shorts
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -B -m shorts_agent sample --day 2026-12-04 --index 1
+```
+
+`sample`은 검증된 연구 항목을 `runtime/sample`에 저장한다. 여섯 장면의 한국어 내레이션을 Supertonic으로 합성한 뒤 실제 음성 길이로 타임라인과 자막을 맞춘다. Three.js 아키텍처 그래프와 HyperFrames를 CPU 기반으로 렌더링한다. 영상이 1080×1920, H.264/AAC, 45–60초 조건을 통과해야 검수 대상으로 등록된다. 음성 합성과 렌더러는 각각 단일 작업자로 실행하며 서비스 프로세스는 Windows에서 낮은 우선순위를 사용한다. 렌더러 설치 세부 설정은 [media/setup.ps1](media/setup.ps1)에 있다.
+
+## Slack 앱과 승인자 등록
+
+1. [Slack API 앱 관리](https://api.slack.com/apps)에서 **Create New App → From a manifest**를 누르고 [slack-manifest.yaml](slack-manifest.yaml)을 적용한다. OAuth & Permissions에서 워크스페이스에 설치하고 Bot User OAuth Token을 `SHORTS_SLACK_BOT_TOKEN`에 넣는다.
+2. Basic Information → App-Level Tokens에서 `connections:write` 권한의 앱 토큰을 만들고 `SHORTS_SLACK_APP_TOKEN`에 넣는다. Socket Mode 및 Interactivity가 활성인지 확인한다. [Slack Socket Mode](https://docs.slack.dev/tools/bolt-python/concepts/socket-mode/)
+3. `#daily-shorts`를 만들고 봇을 초대한다. 채널의 **Copy channel ID** 값을 `SHORTS_SLACK_CHANNEL_ID`에 넣고, 검수할 사람의 **Copy member ID** 값을 쉼표로 구분해 `SHORTS_APPROVERS`에 넣는다. 필요하면 `SHORTS_SLACK_TEAM_ID`에 워크스페이스 ID도 설정한다.
+4. 업로드 버튼은 현재 검수 메시지의 영상 ID, 버전 및 해시를 묶어 승인한다. 수정 요청은 이전 버전의 버튼을 무효화하고 새 MP4를 다시 검수에 올린다. 제작 취소는 승인 전 영상과 Slack 미리보기를 지우고 논문 ID는 중복 방지를 위해 기록한다.
+
+## GitHub와 YouTube 비공개 업로드 연결
+
+1. 기존 비공개 저장소를 `SHORTS_QUEUE_REPOSITORY=owner/repo`로 지정한다. 기본 브랜치에 초기 커밋이 하나 필요하다. 첫 승인 때 그 저장소의 `video-queue` 브랜치를 만든다. 공개 코드 저장소에는 영상, 대본, 승인 원장을 올리지 않는다.
+2. 서버의 `SHORTS_GITHUB_TOKEN`에는 코드 저장소의 `Actions: write`가 있는 GitHub 토큰을 넣는다. `SHORTS_QUEUE_TOKEN`에는 비공개 큐 저장소의 `Contents: write` 토큰을 넣는다. 큐 쓰기 토큰을 따로 설정하지 않으면, 서버 토큰에는 두 저장소 권한이 모두 있어야 한다. 토큰은 `shorts/.env`에만 로컬로 입력한다.
+3. Google Cloud Console에서 YouTube Data API v3를 켠다. Google Auth Platform에서 동의 화면과 시청자 설정을 완료하고 YouTube 채널 계정을 허용한다. 웹 앱 OAuth 클라이언트를 만들고 승인된 리디렉션 URI에 `https://developers.google.com/oauthplayground`를 추가한다.
+4. [OAuth Playground](https://developers.google.com/oauthplayground) 설정에서 **Use your own OAuth credentials**와 **Offline**을 선택한다. 생성한 클라이언트로 `https://www.googleapis.com/auth/youtube.upload` 범위를 승인하고 토큰으로 교환한다. 해당 채널을 관리하는 계정으로 로그인한다. 외부 앱의 동의 화면이 Testing 상태면 YouTube 범위의 Refresh Token은 7일 후 만료된다. [Google OAuth 토큰 수명](https://developers.google.com/identity/protocols/oauth2#expiration)
+5. 공개 코드 저장소의 Settings → Environments에서 `research-shorts-upload` 환경을 만들고 배포 브랜치를 `main`으로 제한한다. 환경 Secrets에 `SHORTS_QUEUE_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`, `SHORTS_SLACK_BOT_TOKEN`을 등록한다. 환경 Variables에는 `SHORTS_QUEUE_REPOSITORY`, `SHORTS_QUEUE_BRANCH` (`video-queue`), `SHORTS_SLACK_CHANNEL_ID`를 등록한다. [GitHub Environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+6. 업로드 작업은 `workflow_dispatch` 요청을 받은 뒤 비공개 큐에서 최신 승인과 MP4의 SHA-256을 다시 확인한다. YouTube는 `private`로만 등록하고 완료 링크를 Slack에 게시한다. 큐의 `research-shorts/<video_id>/receipt.json`이 `uploading`에 남으면 YouTube Studio에서 업로드 여부를 먼저 대조한다. `uploaded`에서 재실행하면 Slack 알림만 처리한다. `notifying`에 남으면 Slack 채널 이력을 확인한다. [YouTube `videos.insert`](https://developers.google.com/youtube/v3/docs/videos/insert)
+
+## 상시 실행과 점검
+
+Slack과 GitHub 환경 준비 및 샘플 확인이 끝난 뒤 저장소 루트에서 실행한다.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File shorts/windows/Register-ShortsTask.ps1 -Enable
+```
+
+`AI-Research-Shorts` 작업은 Windows 로그인 시 Watcher와 Slack Socket Mode를 함께 시작하고 한 인스턴스만 허용한다. 기존 Drive 가상 드라이브를 읽을 수 있도록 Windows 로그인과 Drive 앱 실행을 유지한다. `shorts/runtime/service.log`에 수집과 작업 상태가 남는다. 사람 검수 전의 영상은 대기한다. 승인 후 처리에 실패했을 때는 `shorts/runtime/state.sqlite3`의 작업 상태와 GitHub Actions 실행을 확인한다.
+
+비공개 연동 시험에서는 첫 영상의 수정 요청과 재검수, 별도 영상의 제작 취소, 현재 버전 승인과 비공개 YouTube 등록, Slack 완료 링크의 순서로 확인한다. 같은 버튼을 반복해도 승인이나 YouTube 등록은 한 번만 진행된다.
+
+## 사용한 외부 도구
+
+- K-Dense의 `paper-lookup`, `scientific-critical-thinking`, `scientific-visualization`은 MIT 라이선스다. 논문 확인과 과학적 검토 지침을 Shorts 전용 위치에 고정 버전으로 설치한다. `paper-lookup`의 Python 스크립트는 3.11 이상이며, 시각화 예제의 Matplotlib 등 선택 의존성은 현재 렌더링 경로에 필요하지 않다. [공식 저장소](https://github.com/K-Dense-AI/scientific-agent-skills)
+- HyperFrames와 `hyperframes-cli` Skill은 Apache 2.0 프로젝트에서 가져온다. Windows에서 로컬 Node, Chromium, FFmpeg를 사용한다. [HyperFrames 도움말](https://hyperframes.heygen.com/help)
+- Three.js는 MIT 라이선스이고 Supertonic SDK는 Apache 2.0, Supertonic 3 모델은 OpenRAIL-M 조건을 따른다. FFmpeg는 Windows Gyan 빌드를 사용하며 해당 바이너리의 라이선스는 `ffmpeg -L`로 확인할 수 있다. [Three.js 라이선스](https://github.com/mrdoob/three.js/blob/dev/LICENSE) · [Supertonic 모델](https://huggingface.co/Supertone/supertonic-3) · [Gyan FFmpeg 빌드](https://www.gyan.dev/ffmpeg/builds/)

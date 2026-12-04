@@ -1,0 +1,8 @@
+.env
+.venv/
+.npm-cache/
+.agents/
+runtime/
+third_party/
+media/node_modules/
+__pycache__/

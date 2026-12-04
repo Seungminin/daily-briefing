@@ -1,0 +1,11 @@
+{
+  "name": "ai-research-shorts-media",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.19.0" },
+  "dependencies": {
+    "@fontsource-variable/noto-sans-kr": "5.3.1",
+    "hyperframes": "0.10.14",
+    "three": "0.187.0"
+  }
+}
