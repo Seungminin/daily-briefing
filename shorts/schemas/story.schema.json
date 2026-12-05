@@ -3,6 +3,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
+    "visual_plan",
     "title",
     "title_lines",
     "source_url",
@@ -11,6 +12,26 @@
     "scenes"
   ],
   "properties": {
+    "visual_plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["concept", "palette", "title_layout"],
+      "properties": {
+        "concept": {"type": "string"},
+        "palette": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["background", "surface", "accent", "secondary"],
+          "properties": {
+            "background": {"type": "string"},
+            "surface": {"type": "string"},
+            "accent": {"type": "string"},
+            "secondary": {"type": "string"}
+          }
+        },
+        "title_layout": {"type": "string", "enum": ["editorial", "split", "cinematic"]}
+      }
+    },
     "title": {
       "type": "string"
     },
@@ -129,6 +150,7 @@
         "additionalProperties": false,
         "required": [
           "kind",
+          "visual",
           "heading",
           "narration",
           "subtitles",
@@ -149,6 +171,55 @@
               "application",
               "takeaway"
             ]
+          },
+          "visual": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "caption", "nodes", "links", "metric_direction", "stock"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["hero", "timeline", "flow", "mechanism", "comparison", "matrix", "takeaways", "source"]
+              },
+              "caption": {"type": "string"},
+              "nodes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["label", "detail"],
+                  "properties": {
+                    "label": {"type": "string"},
+                    "detail": {"type": "string"}
+                  }
+                }
+              },
+              "links": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["from", "to", "label"],
+                  "properties": {
+                    "from": {"type": "integer"},
+                    "to": {"type": "integer"},
+                    "label": {"type": "string"}
+                  }
+                }
+              },
+              "metric_direction": {"type": "string", "enum": ["higher", "lower", "neutral"]},
+              "stock": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "query", "terms", "reason"],
+                "properties": {
+                  "kind": {"type": "string", "enum": ["none", "image", "video"]},
+                  "query": {"type": "string"},
+                  "terms": {"type": "array", "items": {"type": "string"}},
+                  "reason": {"type": "string"}
+                }
+              }
+            }
           },
           "heading": {
             "type": "string"

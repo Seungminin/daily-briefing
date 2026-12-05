@@ -25,6 +25,10 @@ Set-Location shorts
 
 `sample`은 검증된 연구 항목을 `runtime/sample`에 저장한다. 새 대본은 Drive의 `research-shorts-skills.zip`에서 가져온 [대본](skills/research-shorts-script/SKILL.md), [음성·자막](skills/research-shorts-voice-sync/SKILL.md), [장면](skills/research-shorts-visuals/SKILL.md), [검수](skills/research-shorts-render-qa/SKILL.md) 지침을 사용한다. 문장별 Supertonic M1 음성에서 절 사이의 쉼을 찾아 자막 시각을 정한다. 여덟 장면과 출처 카드에 논문 결과·AI 해석·한계 배지를 표시한다. 성능 그래프, 데이터 구성, Three.js 구조도를 HyperFrames에서 CPU 기반으로 렌더링한다. 실제 MP4의 1080×1920, H.264/AAC, 45–60초 및 음량을 검사한 뒤 검수 대상으로 등록한다. 음성 합성과 렌더러는 각각 단일 작업자로 실행하며 서비스는 Windows에서 낮은 우선순위를 사용한다. [렌더러 설치](media/setup.ps1)
 
+새 스토리보드는 논문에서 시각적으로 설명할 대상을 먼저 고른 뒤 제목 구성, 색상, 장면별 표현과 동작을 정한다. 공간 관계가 중요한 방법은 Three.js, 시간 경계나 수치 비교는 HyperFrames의 2D 화면을 활용한다. 장면별 근거와 실제로 사용한 소재는 영상 폴더의 `visual-review.json`에 남는다.
+
+실사 이미지나 영상은 장면을 직접 설명하는 경우에만 검색한다. Pixabay API를 쓰려면 Shorts의 `.env`에 `SHORTS_PIXABAY_API_KEY`를 설정한다. 검색 결과는 24시간 캐시하며, 태그가 선정 근거에 맞는 소재만 로컬에 내려받는다. 화면에 출처를 표시하고 다른 논문에 같은 소재를 쓰지 않는다. 장면에 맞는 소재가 없으면 원문에 근거한 도표나 도식으로 렌더링한다. [Pixabay API](https://pixabay.com/api/docs/) · [Pixabay 라이선스](https://pixabay.com/service/license-summary/)
+
 ## Slack 앱과 승인자 등록
 
 1. [Slack API 앱 관리](https://api.slack.com/apps)에서 **Create New App → From a manifest**를 누르고 [slack-manifest.yaml](slack-manifest.yaml)을 적용한다. OAuth & Permissions에서 워크스페이스에 설치하고 Bot User OAuth Token을 `SHORTS_SLACK_BOT_TOKEN`에 넣는다.

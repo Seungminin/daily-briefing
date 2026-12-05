@@ -1,4 +1,5 @@
 import { buildArchitecture } from './architecture.js';
+import { createPlannedVisuals } from './planned-visuals.js';
 
 const story = JSON.parse(document.getElementById('story-data').textContent);
 const root = document.getElementById('research');
@@ -25,6 +26,7 @@ const chapter = {
 const canvas = document.getElementById('architecture');
 const nodeLabels = document.getElementById('node-labels');
 const architecture = buildArchitecture(canvas, nodeLabels);
+const planned = story.visual_plan ? createPlannedVisuals({ story, root, board, canvas, nodeLabels, architecture }) : null;
 if (modern) {
   root.classList.add('research-visual-style');
   const titleStrip = document.getElementById('title-strip');
@@ -36,10 +38,12 @@ if (modern) {
 }
 const fontText = [story.title, story.source, ...story.scenes.flatMap((scene) => [
   scene.heading, scene.caption, ...scene.visual_nodes, ...(scene.metrics ?? []).flatMap((m) => [m.label, m.unit]),
-  ...scene.cues.map((cue) => cue.text), chapter[scene.kind][0],
+  ...scene.cues.map((cue) => cue.text), chapter[scene.kind][0], scene.visual?.caption, scene.asset?.credit,
+  ...(scene.visual?.nodes ?? []).flatMap((node) => [node.label, node.detail]),
+  ...(scene.visual?.links ?? []).map((link) => link.label),
 ])].join(' ');
 const fontsReady = document.fonts.load('700 30px "Noto Sans KR Variable"',
-  `AI 연구 브리핑 원문 논문 결과 논문 한계 AI 해석 축 범위 ${fontText}`);
+  `AI 연구 브리핑 원문 논문 결과 논문 한계 AI 해석 자료 화면 비교 축 범위 낮을수록 높을수록 ${fontText}`);
 source.textContent = `원문 · ${story.source}`;
 
 function element(tag, className, value) {
@@ -126,12 +130,14 @@ function draw(time) {
   if (scene !== activeScene) {
     activeScene = scene;
     const [label, accent] = chapter[scene.kind];
-    root.style.setProperty('--accent', accent);
-    chapterLabel.textContent = label;
+    if (!planned) root.style.setProperty('--accent', accent);
+    chapterLabel.textContent = planned && scene.kind === 'application' ? 'AI 활용 가설' : label;
     const title = scene.kind === 'hook' && !modern ? story.title : scene.heading;
     heading.textContent = title;
     heading.style.fontSize = title.length > 34 ? '60px' : title.length > 25 ? '67px' : '76px';
-    if (modern) {
+    if (planned) {
+      planned.buildScene(scene);
+    } else if (modern) {
       buildBoard(scene);
     } else {
       summary.textContent = scene.caption;
@@ -150,8 +156,12 @@ function draw(time) {
   const reveal = Math.min(1, moment / 0.35);
   heading.style.transform = `translateY(${Math.round(15 * (1 - reveal) ** 3)}px)`;
   progress.style.transform = `scaleX(${Math.min(1, time / story.duration)})`;
-  if (!modern || !canvas.hidden) architecture.draw(moment, modern ? Math.max(0, cueIndex) : undefined);
-  if (modern) {
+  if (planned) {
+    planned.seek(time, scene, cueIndex);
+  } else if (!modern || !canvas.hidden) {
+    architecture.draw(moment, modern ? Math.max(0, cueIndex) : undefined);
+  }
+  if (modern && !planned) {
     const items = board.querySelectorAll('.reveal');
     items.forEach((item, index) => {
       const step = Math.min(scene.cues.length - 1, Math.floor(index * scene.cues.length / items.length));
@@ -166,5 +176,6 @@ function draw(time) {
 window.addEventListener('hf-seek', (event) => {
   draw(event.detail.time);
   event.detail.waitUntil(fontsReady);
+  if (planned) event.detail.waitUntil(planned.imageReady());
 });
 draw(0);

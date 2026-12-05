@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import math
@@ -336,14 +337,14 @@ def _synthesize_research(scenes, output, tts):
     return {"duration": duration, "tempo": tempo, "scenes": timing}
 
 
-def _prepare_composition(story: dict, timeline: dict, composition: Path) -> None:
+def _prepare_composition(story: dict, timeline: dict, composition: Path) -> dict:
     modules = MEDIA_DIR / "node_modules"
     for filename in ("three.module.js", "three.core.js"):
         shutil.copyfile(modules / "three" / "build" / filename, composition / filename)
     font_dir = modules / "@fontsource-variable" / "noto-sans-kr"
     shutil.copyfile(font_dir / "index.css", composition / "font.css")
     shutil.copytree(font_dir / "files", composition / "files", dirs_exist_ok=True)
-    for filename in ("composition.css", "composition.js", "architecture.js"):
+    for filename in ("composition.css", "composition.js", "architecture.js", "planned-visuals.js"):
         shutil.copyfile(MEDIA_DIR / filename, composition / filename)
     source = urlsplit(story["source_url"])
     source_label = f"{source.netloc}{source.path}" if source.netloc else story["source_url"]
@@ -354,10 +355,74 @@ def _prepare_composition(story: dict, timeline: dict, composition: Path) -> None
     }
     if "title_lines" in story:
         render_data["titleLines"] = story["title_lines"]
+    assets = {}
+    video_elements = []
+    if "visual_plan" in story:
+        from .intake import canonical_paper_key
+        from .pixabay import resolve_stock
+
+        render_data["visual_plan"] = story["visual_plan"]
+        key = os.environ.get("SHORTS_PIXABAY_API_KEY", "").strip()
+        paper = canonical_paper_key(story["source_url"])
+        if key:
+            assets = resolve_stock(story["scenes"], composition, CACHE_DIR / "pixabay", key=key, paper_id=paper)
+        for scene in render_data["scenes"]:
+            asset = assets.get(scene["kind"])
+            if asset is None:
+                continue
+            scene["asset"] = asset
+            if asset["kind"] == "video":
+                path = asset["path"]
+                if not re.fullmatch(r"stock/[A-Za-z0-9_.-]+\.mp4", path):
+                    raise MediaError("Unexpected local path for the stock video")
+                start, duration = scene["start"], scene["end"] - scene["start"]
+                duration = min(duration, asset.get("duration", duration))
+                if duration <= 0:
+                    raise MediaError("Stock video has no playable frames")
+                video_elements.append(
+                    f'<video class="clip planned-video" src="./{path}" data-start="{start:.6f}" '
+                    f'data-duration="{duration:.6f}" data-track-index="1" muted playsinline></video>'
+                )
     escaped_data = json.dumps(render_data, ensure_ascii=False).replace("<", r"\u003c")
     index = (MEDIA_DIR / "index.html").read_text(encoding="utf-8")
     index = index.replace("__DURATION__", f"{timeline['duration']:.9f}").replace("__RENDER_DATA__", escaped_data)
+    index = index.replace("<!-- __VIDEO_ASSETS__ -->", "\n".join(video_elements))
     (composition / "index.html").write_text(index, encoding="utf-8")
+    return assets
+
+
+def _visual_review(story, assets):
+    plan = story["visual_plan"]
+    stages = []
+    for scene in story["scenes"]:
+        visual = scene["visual"]
+        stages.append({
+            "kind": scene["kind"], "visual": visual["kind"], "explanation": visual["caption"],
+            "source_ref": scene["source_ref"], "requested_stock": visual["stock"]["kind"],
+            "stock_reason": visual["stock"]["reason"], "asset": assets.get(scene["kind"]),
+        })
+    design = json.dumps([plan["title_layout"], plan["palette"], [stage["visual"] for stage in stages]],
+                        sort_keys=True).encode("utf-8")
+    signature = hashlib.sha256(design).hexdigest()
+    from .intake import canonical_paper_key
+    paper = canonical_paper_key(story["source_url"])
+    peers = []
+    for report in (MEDIA_DIR.parent / "runtime" / "videos").glob("*/v*/visual-review.json"):
+        try:
+            published = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(published, dict):
+            prior_paper = published.get("paper")
+            if isinstance(prior_paper, str) and prior_paper != paper and published.get("design_sha256") == signature:
+                peers.append(prior_paper)
+    return {
+        "paper": paper, "concept": plan["concept"], "title_layout": plan["title_layout"],
+        "palette": plan["palette"], "design_sha256": signature,
+        "same_layout_palette_and_scene_modes_as": sorted(set(peers)),
+        "pixabay_configured": bool(os.environ.get("SHORTS_PIXABAY_API_KEY", "").strip()),
+        "scenes": stages,
+    }
 
 
 def _write_effects(timeline, path):
@@ -441,7 +506,7 @@ def produce(story: dict, directory: Path) -> Path:
     shutil.copyfile(narration, composition / "narration.wav")
     write_captions(timeline, directory / "captions.vtt")
     (directory / "timing.json").write_text(json.dumps(timeline, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    _prepare_composition(story, timeline, composition)
+    assets = _prepare_composition(story, timeline, composition)
 
     pending_video = directory / "video.pending.mp4"
     hf_cache = CACHE_DIR / "hyperframes"
@@ -471,6 +536,10 @@ def produce(story: dict, directory: Path) -> Path:
     validate_video_probe(probe, timeline["duration"])
     if "title_lines" in story:
         probe["integrated_lufs"] = _check_loudness(ffmpeg, pending_video, env)
+    if "visual_plan" in story:
+        report = _visual_review({**story, "scenes": scenes[:-1]}, assets)
+        (directory / "visual-review.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+                                                    encoding="utf-8")
     (directory / "ffprobe.json").write_text(json.dumps(probe, indent=2) + "\n", encoding="utf-8")
     video = directory / "video.mp4"
     pending_video.replace(video)

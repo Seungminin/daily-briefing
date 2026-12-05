@@ -8,7 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from shorts_agent.editorial import SCENE_KINDS, build_story, validate_story
+from shorts_agent.editorial import RESEARCH_SCENES, SCENE_KINDS, build_story, validate_story
 from shorts_agent.intake import paper_id, read_research
 
 
@@ -33,6 +33,42 @@ def story_fixture():
              'visual_nodes': ['표 데이터', '예측 결과']}
             for kind in SCENE_KINDS
         ],
+    }
+
+
+def planned_story_fixture():
+    facts = story_fixture()['evidence']
+    scenes = []
+    layouts = ('hero', 'timeline', 'mechanism', 'flow', 'comparison', 'matrix', 'flow', 'takeaways')
+    for kind, layout in zip(RESEARCH_SCENES, layouts):
+        scenes.append({
+            'kind': kind, 'heading': f'표 데이터 {kind}',
+            'narration': '표 데이터의 변화를 확인합니다. 연구팀은 입력 자료를 나눠서 예측 결과를 다시 비교했습니다.',
+            'subtitles': ['표 데이터의 변화', '입력 자료별 예측 비교'],
+            'source_ref': 'result' if kind in {'hook', 'results', 'comparison', 'takeaway'} else 'method',
+            'visual_nodes': ['입력 표', '예측값'],
+            'metrics': [{'label':'시험 자료','value':88,'unit':'%'}] if layout == 'comparison' else [],
+            'visual': {
+                'kind': layout, 'caption': '입력 표를 처리하고 나온 시험 자료의 예측값을 확인합니다.',
+                'nodes': [{'label':'입력 표','detail':'서로 다른 행'}, {'label':'예측값','detail':'시험 자료 산출값'}],
+                'links': [{'from':0,'to':1,'label':'표 데이터 전처리'}] if layout in {'flow','mechanism','timeline'} else [],
+                'metric_direction': 'higher' if layout == 'comparison' else 'neutral',
+                'stock': {'kind':'none','query':'','terms':[],'reason':''},
+            },
+        })
+    return {
+        'title': '표 데이터 분석 예측값 확인 #Shorts', 'title_lines': ['표 데이터 분석','예측값 확인'],
+        'source_url': SOURCE, 'evidence': facts, 'scenes': scenes,
+        'visual_plan': {'concept':'입력 표에서 예측값이 나오는 과정을 시간 순서대로 설명',
+                        'palette': {'background':'#0b1120','surface':'#15223b','accent':'#81e9c1','secondary':'#b9a2ff'},
+                        'title_layout':'cinematic'},
+        'youtube': {
+            'summary':'표 데이터 분류의 시험 정확도는 88%였습니다.', 'paper_title':'Tabular prediction',
+            'authors':'Example Researcher', 'affiliation':'Example University', 'published_date':'2026-12-03',
+            'findings': [{'text': row, 'source_ref': 'result'} for row in
+                         ['시험 정확도 88%', '시험 자료는 2개임', '입력 처리 단계는 1개임']],
+            'limitation': {'text':'시험 자료 범위로 제한됨','source_ref':'method'}, 'topic_hashtags':['#표데이터'],
+        },
     }
 
 
@@ -128,6 +164,23 @@ class ReadResearchTests(unittest.TestCase):
 
 
 class StoryTests(unittest.TestCase):
+    def test_new_editorial_requires_a_visual_plan_but_old_drafts_are_readable(self):
+        old = story_fixture()
+        self.assertIs(validate_story(old), old)
+        with self.assertRaisesRegex(ValueError, 'require a visual plan'):
+            validate_story(old, require_visual_plan=True)
+
+    def test_planned_story_rejects_disconnected_figures_and_unreported_metrics(self):
+        story = planned_story_fixture()
+        self.assertIs(validate_story(story, require_visual_plan=True), story)
+        story['scenes'][2]['visual']['links'] = []
+        with self.assertRaisesRegex(ValueError, 'linked nodes'):
+            validate_story(story, require_visual_plan=True)
+        story = planned_story_fixture()
+        story['scenes'][4]['metrics'][0]['value'] = 99
+        with self.assertRaisesRegex(ValueError, 'exact value'):
+            validate_story(story, require_visual_plan=True)
+
     def test_validation_requires_order_and_result_evidence(self):
         story = story_fixture()
         self.assertIs(validate_story(story), story)
@@ -158,15 +211,18 @@ class StoryTests(unittest.TestCase):
             self.assertIn('한국어 표현을 간결하게', options['input'])
             self.assertIn(previous['title'], options['input'])
             self.assertNotIn('OPENAI_API_KEY', options['env'])
+            self.assertNotIn('SHORTS_PIXABAY_API_KEY', options['env'])
             destination = Path(command[command.index('--output-last-message') + 1])
-            destination.write_text(json.dumps(story_fixture(), ensure_ascii=False), encoding='utf-8')
+            destination.write_text(json.dumps(planned_story_fixture(), ensure_ascii=False), encoding='utf-8')
             event = {'type': 'item.completed', 'item': {'type': 'web_search', 'query': SOURCE}}
             return subprocess.CompletedProcess(command, 0, json.dumps(event), '')
 
         run.side_effect = complete
-        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {'OPENAI_API_KEY': 'dummy'}):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+            os.environ, {'OPENAI_API_KEY': 'dummy', 'SHORTS_PIXABAY_API_KEY': 'dummy'}
+        ):
             result = build_story(ITEM, Path(temporary), feedback='한국어 표현을 간결하게', previous=previous)
-        self.assertEqual(result, story_fixture())
+        self.assertEqual(result, planned_story_fixture())
 
     @patch('shorts_agent.editorial._codex_prefix', return_value=['codex.exe'])
     @patch('shorts_agent.editorial.subprocess.run')
@@ -180,7 +236,7 @@ class StoryTests(unittest.TestCase):
     @patch('shorts_agent.editorial.subprocess.run')
     def test_a_different_primary_paper_is_rejected(self, run, _prefix):
         def complete(command, **_options):
-            story = story_fixture()
+            story = planned_story_fixture()
             different = 'https://arxiv.org/abs/2609.01235'
             story['source_url'] = different
             for evidence in story['evidence']:

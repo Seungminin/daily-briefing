@@ -1,7 +1,10 @@
-import { BoxGeometry, Group, Matrix4, OrthographicCamera, Vector3 } from './three.module.js';
+import { BoxGeometry, Color, Group, Matrix4, OrthographicCamera, Vector3 } from './three.module.js';
 
 const platforms = new BoxGeometry(1.32, 0.17, 1.18);
 const blocks = new BoxGeometry(0.82, 0.87, 0.82);
+const trays = new BoxGeometry(0.94, 0.16, 0.76);
+const prism = new BoxGeometry(0.60, 1.16, 0.66);
+const screenPanel = new BoxGeometry(0.92, 0.74, 0.24);
 const faces = [
   [0, 1, 2, 3, '#326177'], [4, 5, 6, 7, '#315268'],
   [8, 9, 10, 11, '#619a9d'], [12, 13, 14, 15, '#24485e'],
@@ -35,16 +38,75 @@ export function buildArchitecture(canvas, labels) {
   const matrix = new Matrix4();
   let stations = [];
   let accent = '#9ef6d2';
+  let plan;
+  let links = [];
+  let surfaceTones = [];
+  let edgeTags = [];
+  let positionedTags = false;
 
   function screen(x, y, z) {
     return canvasPoint(projection.set(x, y, z), width, height);
   }
 
-  function replace(names, color, kind) {
+  function edgeCurve(from, to) {
+    const start = stations[from];
+    const end = stations[to];
+    const a = screen(start.x, 0, start.z);
+    const b = screen(end.x, 0, end.z);
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const bend = plan && links.some((link) => link.from === to && link.to === from) ? 95 / Math.hypot(dx, dy) : 0;
+    return [a, [(a[0] + b[0]) / 2 - dy * bend, (a[1] + b[1]) / 2 + dx * bend], b];
+  }
+
+  function curvePoint([start, middle, end], phase) {
+    const remainder = 1 - phase;
+    return [0, 1].map((axis) => remainder ** 2 * start[axis] + 2 * remainder * phase * middle[axis] + phase ** 2 * end[axis]);
+  }
+
+  function placeEdgeTags() {
+    const origin = labels.getBoundingClientRect();
+    const occupied = stations.map(({ label }) => {
+      const box = label.getBoundingClientRect();
+      return [box.left - origin.left, box.top - origin.top, box.right - origin.left, box.bottom - origin.top];
+    });
+    const offsets = [0, -32, 32, -64, 64, -96, 96].flatMap((dy) =>
+      [0, -30, 30, -60, 60, -90, 90].map((dx) => [dx, dy]));
+    offsets.sort(([ax, ay], [bx, by]) => Math.hypot(ax, ay) - Math.hypot(bx, by));
+    for (const { tag, x, y } of edgeTags) {
+      const half = tag.offsetWidth / 2;
+      const tagHeight = tag.offsetHeight;
+      for (const [dx, dy] of offsets) {
+        const xCenter = x + dx;
+        const yBottom = y + dy;
+        const candidate = [xCenter - half, yBottom - tagHeight, xCenter + half, yBottom];
+        const [left, top, right, bottom] = candidate;
+        if (left < 8 || right > width - 8 || top < 8 || bottom > height - 8) continue;
+        if (occupied.some(([l, t, r, b]) => left < r + 8 && right > l - 8 && top < b + 8 && bottom > t - 8)) continue;
+        tag.style.left = `${xCenter}px`;
+        tag.style.top = `${yBottom}px`;
+        occupied.push(candidate);
+        break;
+      }
+    }
+    positionedTags = true;
+  }
+
+  function replace(names, color, kind, visualPlan) {
     labels.replaceChildren();
     accent = color;
-    const nodes = names.slice(0, 5);
-    const gap = nodes.length > 3 ? 1.55 : 2.25;
+    plan = visualPlan;
+    edgeTags = [];
+    positionedTags = false;
+    const nodes = names.slice(0, plan ? 6 : 5);
+    const gap = plan && nodes.length === 6 ? 1.24 : nodes.length > 3 ? 1.55 : 2.25;
+    links = plan ? plan.links : nodes.slice(1).map((_, index) => ({ from: index, to: index + 1 }));
+    if (plan) {
+      const working = new Color(plan.palette.secondary);
+      const accentTone = new Color(plan.palette.accent);
+      surfaceTones = [0.28, 0.13, 0.62, 0.10, 0.43, 0.23].map((amount) =>
+        `#${working.clone().lerp(accentTone, amount).getHexString()}`);
+    }
     stations = nodes.map((name, index) => {
       const x = (index - (nodes.length - 1) / 2) * gap;
       const backRow = (index + Number(kind === 'results')) % 2;
@@ -55,48 +117,92 @@ export function buildArchitecture(canvas, labels) {
       label.className = 'node-label';
       if (nodes.length > 3) label.classList.add('node-label-compact');
       label.textContent = name;
+      if (plan) {
+        label.classList.add('mechanism-node');
+        const detail = plan.nodes[index].detail;
+        if (detail) {
+          const annotation = document.createElement('small');
+          annotation.textContent = detail;
+          label.append(annotation);
+        }
+      }
       const [left, top] = screen(x, -0.13, z + 0.65);
       label.style.left = `${Math.max(98, Math.min(width - 98, left))}px`;
       label.style.top = `${top + 10}px`;
       labels.append(label);
-      return { x, z, group };
+      const hasOutput = plan && links.some((link) => link.from === index);
+      const hasInput = plan && links.some((link) => link.to === index);
+      const pieces = !plan ? null : hasInput && hasOutput ? [[prism, 0.73]]
+        : hasOutput ? [[trays, 0.35], [trays, 0.59], [trays, 0.83]] : [[screenPanel, 0.68]];
+      return { x, z, group, label, pieces };
     });
+    if (plan) {
+      for (const link of links) {
+        if (!link.label || !stations[link.from] || !stations[link.to]) continue;
+        const [left, top] = curvePoint(edgeCurve(link.from, link.to), 0.5);
+        const tag = document.createElement('span');
+        tag.className = 'mechanism-edge-label';
+        tag.textContent = link.label;
+        tag.style.left = `${left}px`;
+        tag.style.top = `${top - 10}px`;
+        labels.append(tag);
+        edgeTags.push({ tag, x: left, y: top - 10 });
+      }
+    }
   }
 
   function draw(time, cue) {
+    if (edgeTags.length && !positionedTags && document.fonts.status === 'loaded') placeEdgeTags();
     context.clearRect(0, 0, width, height);
     context.lineJoin = 'round';
     context.lineCap = 'round';
     const surfaces = [];
     const active = cue === undefined ? Math.floor(time / 0.75) % stations.length : Math.min(stations.length - 1, cue);
 
-    for (let index = 1; index < stations.length; index += 1) {
-      const start = stations[index - 1];
-      const end = stations[index];
-      const p0 = screen(start.x, 0, start.z);
-      const p1 = screen(end.x, 0, end.z);
+    for (const { from, to } of links) {
+      const start = stations[from];
+      const end = stations[to];
+      if (!start || !end) continue;
+      const curve = edgeCurve(from, to);
+      const [p0, middle, p1] = curve;
+      const currentLink = !plan || active === to || active === from;
       context.beginPath();
       context.moveTo(p0[0], p0[1]);
-      context.lineTo(p1[0], p1[1]);
+      if (plan) context.quadraticCurveTo(middle[0], middle[1], p1[0], p1[1]);
+      else context.lineTo(p1[0], p1[1]);
       context.lineWidth = 4;
-      context.strokeStyle = '#6c9fae';
+      context.strokeStyle = plan ? (currentLink ? accent : surfaceTones[2]) : '#6c9fae';
       context.stroke();
-      const phase = (time * 0.65 + index * 0.23) % 1;
-      const x = p0[0] + (p1[0] - p0[0]) * phase;
-      const y = p0[1] + (p1[1] - p0[1]) * phase;
+      if (plan) {
+        const [tipX, tipY] = curvePoint(curve, 0.71);
+        const [tailX, tailY] = curvePoint(curve, 0.68);
+        const angle = Math.atan2(tipY - tailY, tipX - tailX);
+        context.beginPath();
+        context.moveTo(tipX - 14 * Math.cos(angle - 0.48), tipY - 14 * Math.sin(angle - 0.48));
+        context.lineTo(tipX, tipY);
+        context.lineTo(tipX - 14 * Math.cos(angle + 0.48), tipY - 14 * Math.sin(angle + 0.48));
+        context.stroke();
+      }
+      if (!currentLink) continue;
+      const phase = (time * 0.65 + to * 0.23) % 1;
+      const [x, y] = plan ? curvePoint(curve, phase)
+        : [p0[0] + (p1[0] - p0[0]) * phase, p0[1] + (p1[1] - p0[1]) * phase];
       context.beginPath();
       context.arc(x, y, 6, 0, Math.PI * 2);
       context.fillStyle = accent;
       context.fill();
     }
 
-    stations.forEach(({ group, x, z }, index) => {
+    stations.forEach(({ group, x, z, label, pieces }, index) => {
       const emphasis = index === active;
-      const bob = Math.sin(time * 2.6 + index * 0.8) * 0.1;
+      const bob = !plan || emphasis ? Math.sin(time * 2.6 + index * 0.8) * 0.1 : 0;
+      if (plan) label.classList.toggle('mechanism-active', emphasis);
       group.rotation.y = 0.34 + Math.sin(time * 1.15 + index * 0.55) * 0.15;
       group.position.set(x, 0, z);
       group.updateMatrixWorld();
-      for (const [geometry, offset] of [[platforms, 0.01], [blocks, 0.72 + bob]]) {
+      const layers = pieces ? [[platforms, 0.01], ...pieces.map(([geometry, height]) => [geometry, height + bob])]
+        : [[platforms, 0.01], [blocks, 0.72 + bob]];
+      for (const [geometry, offset] of layers) {
         matrix.makeTranslation(0, offset, 0).premultiply(group.matrixWorld);
         const coordinates = geometry.getAttribute('position');
         const vertices = Array.from({ length: coordinates.count }, (_, vertex) => {
@@ -106,8 +212,9 @@ export function buildArchitecture(canvas, labels) {
         for (const [a, b, c, d, tone] of faces) {
           const points = [vertices[a], vertices[b], vertices[d], vertices[c]];
           const depth = points.reduce((sum, point) => sum + point[2], 0) / 4;
-          const fill = emphasis && geometry === blocks && a === 8 ? accent : tone;
-          surfaces.push({ points, depth, fill, stroke: emphasis ? accent : '#73a2af' });
+          const faceTone = plan ? surfaceTones[a / 4] : tone;
+          const fill = emphasis && geometry !== platforms && a === 8 ? accent : faceTone;
+          surfaces.push({ points, depth, fill, stroke: emphasis ? accent : plan ? surfaceTones[2] : '#73a2af' });
         }
       }
     });
