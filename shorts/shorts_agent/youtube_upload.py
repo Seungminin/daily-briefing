@@ -7,8 +7,7 @@ import sys
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
-from .github_queue import (DEFAULT_CODE_REPOSITORY, Approval, GitHub, GitHubQueue,
-                           QueueError, json_bytes, queue_repository, read_object,
+from .github_queue import (Approval, GitHub, GitHubQueue, QueueError, json_bytes, read_object,
                            request, required_config)
 
 
@@ -168,9 +167,8 @@ def main(environ=None):
             raise QueueError("Invalid workflow approval version.")
         approval = Approval(required_config(environ, "SHORTS_UPLOAD_VIDEO_ID"), int(version),
                             required_config(environ, "SHORTS_UPLOAD_SHA256"))
-        code_repository = environ.get("GITHUB_REPOSITORY") or DEFAULT_CODE_REPOSITORY
         queue = GitHubQueue(GitHub(required_config(environ, "SHORTS_QUEUE_TOKEN")),
-                            queue_repository(environ, code_repository),
+                            required_config(environ, "GITHUB_REPOSITORY"),
                             environ.get("SHORTS_QUEUE_BRANCH") or "video-queue")
         youtube = YouTube(required_config(environ, "YOUTUBE_CLIENT_ID"),
                           required_config(environ, "YOUTUBE_CLIENT_SECRET"),

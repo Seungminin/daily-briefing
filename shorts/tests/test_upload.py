@@ -199,29 +199,47 @@ class UploadTests(unittest.TestCase):
         self.assertEqual((commit[2]["tree"], commit[2]["parents"]), (tree_sha, [head]))
         self.assertEqual(update[2], {"sha": commit_sha, "force": False})
 
-    def test_local_dispatch_uses_approved_hash_and_default_branch(self):
+    def test_local_dispatch_uses_one_token_for_the_queue_and_workflow(self):
         with tempfile.TemporaryDirectory() as temp:
             video = Path(temp) / "video.mp4"
             video.write_bytes(VIDEO)
             api = Mock()
-            api.request.return_value = {"default_branch": "main"}
+            api.request.return_value = {"state": "active"}
             queue = Mock()
+            queue.default_branch = "main"
             config = {
-                "SHORTS_GITHUB_TOKEN": "example-token",
-                "SHORTS_GITHUB_REPOSITORY": "Example/code",
+                "SHORTS_QUEUE_TOKEN": "example-token",
                 "SHORTS_QUEUE_REPOSITORY": "Example/private-queue",
             }
-            with patch("shorts_agent.github_queue.GitHub", return_value=api), patch(
+            with patch("shorts_agent.github_queue.GitHub", return_value=api) as github, patch(
                 "shorts_agent.github_queue.GitHubQueue", return_value=queue
-            ):
+            ) as github_queue:
                 inputs = publish_approval(VIDEO_ID, 2, video, STORY, environ=config)
 
         self.assertEqual(inputs, {"video_id": VIDEO_ID, "version": "2", "sha256": SHA256})
+        github.assert_called_once_with("example-token")
+        github_queue.assert_called_once_with(api, "Example/private-queue", "video-queue")
         queue.publish.assert_called_once_with(MANIFEST, VIDEO)
         api.request.assert_called_with(
-            "POST", "/repos/Example/code/actions/workflows/research-shorts-upload.yml/dispatches",
+            "POST", "/repos/Example/private-queue/actions/workflows/research-shorts-upload.yml/dispatches",
             {"ref": "main", "inputs": inputs},
         )
+
+    def test_inactive_workflow_does_not_queue_video(self):
+        with tempfile.TemporaryDirectory() as temp:
+            video = Path(temp) / "video.mp4"
+            video.write_bytes(VIDEO)
+            api = Mock()
+            api.request.return_value = {"state": "disabled_manually"}
+            queue = Mock()
+            with patch("shorts_agent.github_queue.GitHub", return_value=api), patch(
+                "shorts_agent.github_queue.GitHubQueue", return_value=queue
+            ), self.assertRaisesRegex(QueueError, "not active"):
+                publish_approval(VIDEO_ID, 2, video, STORY, environ={
+                    "SHORTS_QUEUE_TOKEN": "example-token",
+                    "SHORTS_QUEUE_REPOSITORY": "Example/private-queue",
+                })
+            queue.publish.assert_not_called()
 
     def test_youtube_upload_sends_private_visibility(self):
         youtube = YouTube("client", "secret", "refresh")

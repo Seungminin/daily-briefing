@@ -51,7 +51,6 @@ def ready_settings():
         workbook = False
     env = os.environ
     ids = env.get('SHORTS_APPROVERS', '').split(',')
-    repo = env.get('SHORTS_GITHUB_REPOSITORY', 'Seungminin/daily-briefing')
     queue_repo = env.get('SHORTS_QUEUE_REPOSITORY', '')
     return {
         'workbook': workbook,
@@ -59,8 +58,8 @@ def ready_settings():
         'slack_socket': env.get('SHORTS_SLACK_APP_TOKEN', '').startswith('xapp-'),
         'slack_channel': bool(re.fullmatch(r'[CG][A-Z0-9]+', env.get('SHORTS_SLACK_CHANNEL_ID', ''))),
         'slack_approvers': all(re.fullmatch(r'[UW][A-Z0-9]+', user.strip()) for user in ids),
-        'github_token': bool(env.get('SHORTS_GITHUB_TOKEN')),
-        'queue_repository': bool(re.fullmatch(r'[\w.-]+/[\w.-]+', queue_repo)) and queue_repo.casefold() != repo.casefold(),
+        'github_token': bool(env.get('SHORTS_QUEUE_TOKEN')),
+        'queue_repository': bool(re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+', queue_repo)),
     }
 
 

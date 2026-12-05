@@ -17,7 +17,6 @@ MAX_VIDEO_BYTES = 50 * 1024 * 1024
 QUEUE_MARKER = ".research-shorts-queue"
 QUEUE_MARKER_CONTENT = b"research-shorts-queue-v1\n"
 WORKFLOW = "research-shorts-upload.yml"
-DEFAULT_CODE_REPOSITORY = "Seungminin/daily-briefing"
 
 
 class QueueError(RuntimeError):
@@ -74,13 +73,6 @@ def repository_path(repository):
     if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository) or repository.split("/")[1] in {".", ".."}:
         raise QueueError("GitHub repository must use owner/repository format.")
     return f"/repos/{repository}"
-
-
-def queue_repository(environ, code_repository):
-    repository = required_config(environ, "SHORTS_QUEUE_REPOSITORY")
-    if repository.casefold() == code_repository.casefold():
-        raise QueueError("The private Shorts queue and workflow must use separate GitHub repositories.")
-    return repository
 
 
 @dataclass(frozen=True)
@@ -160,9 +152,10 @@ class GitHubQueue:
         info = api.request("GET", self.path)
         if info.get("private") is not True:
             raise QueueError("The Shorts queue repository must be private.")
+        self.default_branch = info.get("default_branch")
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", branch)
-                or not isinstance(info.get("default_branch"), str)
-                or branch.casefold() == info["default_branch"].casefold()):
+                or not isinstance(self.default_branch, str) or not self.default_branch
+                or branch.casefold() == self.default_branch.casefold()):
             raise QueueError("The Shorts queue requires a separate branch from the default branch.")
         self.branch = branch
         self.read_ref_path = f"{self.path}/git/ref/heads/{branch}"
@@ -292,21 +285,16 @@ def publish_approval(video_id: str, version: int, video: Path, story: dict, *,
     manifest.update({"video_id": video_id, "version": version, "sha256": approval.sha256, "status": "approved"})
 
     environ = os.environ if environ is None else environ
-    repository = environ.get("SHORTS_GITHUB_REPOSITORY") or DEFAULT_CODE_REPOSITORY
+    repository = required_config(environ, "SHORTS_QUEUE_REPOSITORY")
     path = repository_path(repository)
-    api = GitHub(required_config(environ, "SHORTS_GITHUB_TOKEN"))
-    queue_token = environ.get("SHORTS_QUEUE_TOKEN", "").strip()
-    queue = GitHubQueue(
-        GitHub(queue_token) if queue_token else api,
-        queue_repository(environ, repository),
-        environ.get("SHORTS_QUEUE_BRANCH") or "video-queue",
-    )
-    default_branch = api.request("GET", path).get("default_branch")
-    if not isinstance(default_branch, str) or not default_branch:
-        raise QueueError("GitHub returned no default workflow branch.")
+    api = GitHub(required_config(environ, "SHORTS_QUEUE_TOKEN"))
+    queue = GitHubQueue(api, repository, environ.get("SHORTS_QUEUE_BRANCH") or "video-queue")
+    workflow = f"{path}/actions/workflows/{WORKFLOW}"
+    if api.request("GET", workflow).get("state") != "active":
+        raise QueueError("The Shorts upload workflow is not active in the private repository.")
     queue.publish(manifest, media)
     inputs = approval.inputs()
-    api.request("POST", f"{path}/actions/workflows/{WORKFLOW}/dispatches", {
-        "ref": default_branch, "inputs": inputs,
+    api.request("POST", f"{workflow}/dispatches", {
+        "ref": queue.default_branch, "inputs": inputs,
     })
     return inputs
