@@ -8,7 +8,7 @@ import shutil
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, time as wall_time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -18,6 +18,8 @@ from .state import Queue
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'runtime'
 KST = ZoneInfo('Asia/Seoul')
+BRIEFING_START = wall_time(8, 30)
+RESEARCH_DEADLINE = wall_time(9)
 LOG = logging.getLogger('shorts')
 FAILURES = {'rendering':'render_failed', 'posting':'review_uncertain',
             'dispatching':'dispatch_uncertain', 'cancelling':'cancel_failed'}
@@ -44,9 +46,10 @@ def workbook_path():
     return path
 
 
-def ready_settings():
+def ready_settings(*, check_drive=True):
     try:
-        workbook = workbook_path().is_file()
+        path = workbook_path()
+        workbook = path.is_file() if check_drive else True
     except ValueError:
         workbook = False
     env = os.environ
@@ -103,20 +106,28 @@ def instance_lock(root):
         yield
 
 
-def scan(queue, workbook, day, *, fallback_delay=45, epoch=None):
-    from .intake import read_research
+def scan(queue, review, workbook, current):
+    from .intake import read_daily_snapshot
+
+    current = current.astimezone(KST)
+    day = current.date()
     key = day.isoformat()
-    if queue.added_day(key):
+    if current.time() < BRIEFING_START or queue.added_day(key):
         return False
-    daily = workbook.parent / 'research_json' / f'{key}.json'
-    epoch = time.time() if epoch is None else epoch
-    if not daily.is_file() and (not workbook.is_file() or epoch - workbook.stat().st_mtime < fallback_delay):
+    items = read_daily_snapshot(workbook, day)
+    if items:
+        queue.add(items, day=key)
+        LOG.info('Drive %s ready, %s research items', key, len(items))
+        return True
+    if items is None and current.time() < RESEARCH_DEADLINE:
         return False
-    items = read_research(workbook, day)
-    if items is None:
+    if not queue.claim_empty_day(key):
         return False
-    queue.add(items, day=key)
-    LOG.info('Drive %s ready, %s research items', key, len(items))
+    LOG.info('Drive %s has %s', key, 'no usable daily JSON' if items is None else 'no papers')
+    try:
+        review.send_empty_day(key, missing=items is None)
+    except Exception as exc:
+        LOG.error('Daily research notice for %s needs reconciliation: %s', key, safe_error(exc))
     return True
 
 
@@ -182,10 +193,11 @@ class Worker:
 
 def daemon():
     from .review import Review
-    settings = ready_settings()
+    settings = ready_settings(check_drive=False)
     missing = [key for key, ready in settings.items() if not ready]
     if missing:
         raise RuntimeError('Missing Shorts settings: ' + ', '.join(missing))
+    workbook = workbook_path()
     with instance_lock(RUNTIME):
         queue = Queue(RUNTIME / 'state.sqlite3')
         queue.recover()
@@ -212,10 +224,11 @@ def daemon():
                     raise RuntimeError('Shorts producer stopped')
                 if time.monotonic() >= next_scan:
                     try:
-                        scan(queue, workbook_path(), datetime.now(KST).date())
+                        scan(queue, review, workbook, datetime.now(KST))
+                        review.sync_revision_cards()
                     except (OSError, ValueError) as exc:
                         LOG.warning('Drive input is not ready: %s', safe_error(exc))
-                    next_scan = time.monotonic() + 15
+                    next_scan = time.monotonic() + 60
                 if not worker.run_one(('approved', 'cancel_pending')):
                     stop.wait(1)
         finally:

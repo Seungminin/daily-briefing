@@ -1,6 +1,6 @@
 # AI Research Shorts
 
-Windows에서 Drive의 연구 결과를 읽어 논문별 세로 영상을 만들고 `#daily-shorts`에서 검수받는 서비스다. Python과 Node 의존성, 작업 스케줄러, SQLite와 미디어 캐시는 모두 Shorts 전용이다. 평소에는 15초 간격으로 오늘 날짜의 JSON을 확인하며 Codex를 호출하는 시점은 제작과 수정 요청이다. 날짜별 JSON이 없으면 Excel의 해당 날짜 저장 기록을 확인한 뒤 Research 시트를 읽는다. 논문 ID는 날짜를 넘겨 중복 제거한다.
+Windows에서 Drive의 연구 결과를 읽어 논문별 세로 영상을 만들고 `#daily-shorts`에서 검수받는 서비스다. Python과 Node 의존성, 작업 스케줄러, SQLite와 미디어 캐시는 모두 Shorts 전용이다. 오전 8시 30분 KST부터 Excel 저장 후 생성되는 `research_json/YYYY-MM-DD.json`을 매분 확인한다. 당일 JSON을 읽으면 최대 3건을 제작에 올린다. 오전 9시까지 파일을 읽지 못하거나 당일 연구 목록이 비어 있으면 `#daily-shorts`에 하루 한 번 알린다. 서비스가 오전 9시 이후 시작되고 당일 결과가 아직 처리되지 않았다면 시작할 때 한 번 확인한다. Codex는 제작과 수정 요청 때 호출하며 논문 ID는 날짜를 넘겨 중복 제거한다.
 
 ## Windows 설치와 샘플
 
@@ -30,7 +30,7 @@ Set-Location shorts
 1. [Slack API 앱 관리](https://api.slack.com/apps)에서 **Create New App → From a manifest**를 누르고 [slack-manifest.yaml](slack-manifest.yaml)을 적용한다. OAuth & Permissions에서 워크스페이스에 설치하고 Bot User OAuth Token을 `SHORTS_SLACK_BOT_TOKEN`에 넣는다.
 2. Basic Information → App-Level Tokens에서 `connections:write` 권한의 앱 토큰을 만들고 `SHORTS_SLACK_APP_TOKEN`에 넣는다. Socket Mode 및 Interactivity가 활성인지 확인한다. [Slack Socket Mode](https://docs.slack.dev/tools/bolt-python/concepts/socket-mode/)
 3. `#daily-shorts`를 만들고 봇을 초대한다. 채널의 **Copy channel ID** 값을 `SHORTS_SLACK_CHANNEL_ID`에 넣고, 검수할 사람의 **Copy member ID** 값을 쉼표로 구분해 `SHORTS_APPROVERS`에 넣는다. 필요하면 `SHORTS_SLACK_TEAM_ID`에 워크스페이스 ID도 설정한다.
-4. 업로드 버튼은 현재 검수 메시지의 영상 ID, 버전 및 해시를 묶어 승인한다. 수정 요청은 이전 버전의 버튼을 무효화하고 새 MP4를 다시 검수에 올린다. 제작 취소는 승인 전 영상과 Slack 미리보기를 지우고 논문 ID는 중복 방지를 위해 기록한다.
+4. 새 영상 검수와 수정 영상 재검수는 채널의 새 메시지로 게시하며 지정된 검수자를 멘션한다. 모바일 푸시 시점은 각 검수자의 [Slack 알림 설정](https://slack.com/help/articles/201355156-Configure-Your-Slack-notifications)을 따른다. 업로드 버튼은 현재 검수 메시지의 영상 ID, 버전 및 해시를 묶어 승인한다. 수정 요청을 제출하면 기존 버전의 승인과 거절을 막고, 기존 메시지의 버튼을 제거해 `수정 진행 중`을 표시한다. 새 MP4에는 새 검수 버튼이 붙는다. 제작 취소는 승인 전 영상과 Slack 미리보기를 지우고 논문 ID는 중복 방지를 위해 기록한다.
 
 ## GitHub와 YouTube 비공개 업로드 연결
 
@@ -49,7 +49,7 @@ Slack과 GitHub 환경 준비 및 샘플 확인이 끝난 뒤 저장소 루트�
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File shorts/windows/Register-ShortsTask.ps1 -Enable
 ```
 
-`AI-Research-Shorts` 작업은 Windows 로그인 시 Watcher와 Slack Socket Mode를 함께 시작하고 한 인스턴스만 허용한다. 기존 Drive 가상 드라이브를 읽을 수 있도록 Windows 로그인과 Drive 앱 실행을 유지한다. `shorts/runtime/service.log`에 수집과 작업 상태가 남는다. 사람 검수 전의 영상은 대기한다. 승인 후 처리에 실패했을 때는 `shorts/runtime/state.sqlite3`의 작업 상태와 GitHub Actions 실행을 확인한다.
+`AI-Research-Shorts` 작업은 Windows 로그인 시 아침 JSON 확인과 Slack Socket Mode를 시작하고 한 인스턴스만 허용한다. Slack은 언제든 검수 요청을 받을 수 있도록 연결을 유지한다. 기존 Drive 가상 드라이브를 읽을 수 있도록 Windows 로그인과 Drive 앱 실행을 유지한다. `shorts/runtime/service.log`에 수집과 작업 상태가 남는다. 사람 검수 전의 영상은 대기한다. 승인 후 처리에 실패했을 때는 `shorts/runtime/state.sqlite3`의 작업 상태와 GitHub Actions 실행을 확인한다.
 
 비공개 연동 시험에서는 첫 영상의 수정 요청과 재검수, 별도 영상의 제작 취소, 현재 버전 승인과 비공개 YouTube 등록, Slack 완료 링크의 순서로 확인한다. 같은 버튼을 반복해도 승인이나 YouTube 등록은 한 번만 진행된다.
 

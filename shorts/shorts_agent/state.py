@@ -30,6 +30,10 @@ class Queue:
                     PRIMARY KEY(video_id, version)
                 );
                 CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS revision_cards (
+                    video_id TEXT NOT NULL, version INTEGER NOT NULL,
+                    PRIMARY KEY (video_id, version)
+                );
                 CREATE TABLE IF NOT EXISTS paper_aliases (alias TEXT PRIMARY KEY, video_id TEXT NOT NULL);
             ''')
 
@@ -43,6 +47,10 @@ class Queue:
     def added_day(self, day):
         with self.connect() as db:
             return db.execute('SELECT 1 FROM days WHERE day=?', (day,)).fetchone() is not None
+
+    def claim_empty_day(self, day):
+        with self.connect() as db:
+            return db.execute('INSERT OR IGNORE INTO days VALUES (?)', (day,)).rowcount == 1
 
     def add(self, items, day=None):
         with self.connect() as db:
@@ -113,7 +121,28 @@ class Queue:
                     WHERE video_id=jobs.video_id AND version=jobs.version AND message_ts=?))''',
                 (ACTIONS[action], feedback, user if action == 'approve' else None,
                  int(action == 'revise'), action == 'revise', video_id, version, message_ts, message_ts))
+            if row.rowcount == 1 and action == 'revise':
+                db.execute("""INSERT INTO revision_cards SELECT video_id, version FROM previews
+                    WHERE video_id=? AND version=? AND message_ts<>''""", (video_id, version))
             return row.rowcount == 1
+
+    def is_reviewable(self, video_id, version, message_ts):
+        with self.connect() as db:
+            return db.execute("""SELECT 1 FROM jobs JOIN previews USING (video_id, version)
+                WHERE video_id=? AND version=? AND state='review' AND message_ts=?""",
+                (video_id, version, message_ts)).fetchone() is not None
+
+    def pending_revision_cards(self):
+        with self.connect() as db:
+            cards = db.execute('''SELECT r.video_id, r.version, p.message_ts, j.item FROM revision_cards r
+                JOIN previews p ON p.video_id=r.video_id AND p.version=r.version
+                JOIN jobs j ON j.video_id=r.video_id''')
+            return [dict(video_id=row['video_id'], version=row['version'], message_ts=row['message_ts'],
+                         title=json.loads(row['item'])['title']) for row in cards]
+
+    def revision_card_updated(self, video_id, version):
+        with self.connect() as db:
+            db.execute('DELETE FROM revision_cards WHERE video_id=? AND version=?', (video_id, version))
 
     def previews(self, video_id):
         with self.connect() as db:

@@ -1,11 +1,11 @@
 import tempfile
 import unittest
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from shorts_agent.review import Review
-from shorts_agent.service import Worker, scan
+from shorts_agent.service import KST, Worker, scan
 from shorts_agent.state import Queue
 
 
@@ -25,22 +25,22 @@ class ReviewPipelineTests(unittest.TestCase):
         self.body = {'user':{'id':'U1'},'team':{'id':'T1'},'channel':{'id':'C1'},
                      'message':{'ts':'123.456'},'trigger_id':'TRIGGER'}
 
-    def test_watch_produce_and_approval_routes_latest_version(self):
+    def test_morning_intake_and_approval_route_latest_version(self):
         book = self.root / 'research.xlsx'
         daily = self.root / 'research_json' / '2026-12-04.json'
-        day = date(2026,12,4)
-        with patch('shorts_agent.intake.read_research', return_value=[ITEM]) as read:
-            self.assertFalse(scan(self.queue, book, day))
-            read.assert_not_called()
-            daily.parent.mkdir()
-            daily.touch()
-            self.assertTrue(scan(self.queue, book, day))
-            self.assertFalse(scan(self.queue, book, day))
-            read.assert_called_once_with(book, day)
+        morning = datetime(2026, 12, 4, 8, 32, tzinfo=KST)
+        self.assertFalse(scan(self.queue, self.review, book, morning))
+        daily.parent.mkdir()
+        daily.write_text('''{"briefing_date":"2026-12-04","research":[
+            {"title":"Research paper","source_url":"https://example.org/paper"}]}''', encoding='utf-8')
+        self.assertTrue(scan(self.queue, self.review, book, morning))
+        self.assertFalse(scan(self.queue, self.review, book, morning))
+        video_id = self.queue_id()
 
         api = self.mock_app.client
         api.files_upload_v2.return_value = {'files':[{'id':'F1'}]}
-        api.files_info.return_value = {'file':{'id':'F1','permalink':'https://slack.test/file'}}
+        api.files_info.return_value = {'file':{'id':'F1','permalink':'https://slack.test/file',
+            'shares':{'public':{'C1':[{'ts':'123.000'}]}}}}
         api.chat_postMessage.return_value = {'ts':'123.456'}
         worker = Worker(self.queue,self.review,self.root)
 
@@ -55,31 +55,92 @@ class ReviewPipelineTests(unittest.TestCase):
             self.assertTrue(worker.run_one(('queued','ready')))
             self.assertTrue(worker.run_one(('queued','ready')))
             api.files_info.assert_called_once_with(file='F1')
+            post = api.chat_postMessage.call_args.kwargs
+            self.assertNotIn('thread_ts', post)
+            self.assertIn('<@U1>', post['text'])
+            self.assertIn('<@U1>', str(post['blocks']))
             self.assertFalse(worker.run_one(('approved',)))
             upload.assert_not_called()
 
-            self.review.approve(Mock(), dict(self.body,user={'id':'U2'}), {'value':ITEM['paper_id']+':1'},Mock())
+            self.review.approve(Mock(), dict(self.body,user={'id':'U2'}), {'value':video_id+':1'},Mock())
             self.assertFalse(worker.run_one(('approved',)))
-            self.review.reject(Mock(), self.body, {'value':ITEM['paper_id']+':1'},api,Mock())
+            self.review.reject(Mock(), self.body, {'value':video_id+':1'},api,Mock())
             modal = api.views_open.call_args.kwargs['view']
             modal['state'] = {'values':{
                 'decision':{'choice':{'selected_option':{'value':'revise'}}},
                 'feedback':{'reason':{'value':'수정해 주세요'}},
             }}
             self.review.submit(Mock(), self.body, modal)
+            updated = api.chat_update.call_args.kwargs
+            self.assertEqual(updated['ts'], '123.456')
+            self.assertIn('수정 진행 중', updated['text'])
+            self.assertNotIn('actions', [block['type'] for block in updated['blocks']])
+            self.review.reject(Mock(), self.body, {'value':video_id+':1'},api,Mock())
+            self.assertEqual(api.views_open.call_count, 1)
             self.assertTrue(worker.run_one(('queued','ready')))
             api.chat_postMessage.return_value = {'ts':'124.456'}
             self.assertTrue(worker.run_one(('queued','ready')))
             self.assertEqual(editorial.call_args.kwargs['feedback'],'수정해 주세요')
-            self.review.approve(Mock(), self.body, {'value':ITEM['paper_id']+':1'},Mock())
+            revised = api.chat_postMessage.call_args.kwargs
+            self.assertNotIn('thread_ts', revised)
+            self.assertIn('재검수', revised['text'])
+            self.assertIn('<@U1>', revised['text'])
+            self.assertEqual([action['value'] for action in revised['blocks'][-1]['elements']], [video_id+':2'] * 2)
+            self.review.approve(Mock(), self.body, {'value':video_id+':1'},Mock())
             self.assertFalse(worker.run_one(('approved',)))
             latest = dict(self.body,message={'ts':'124.456'})
-            self.review.approve(Mock(), latest, {'value':ITEM['paper_id']+':2'},Mock())
+            self.review.approve(Mock(), latest, {'value':video_id+':2'},Mock())
             self.assertTrue(worker.run_one(('approved',)))
             upload.assert_called_once()
             self.assertEqual(upload.call_args.args[1], 2)
             self.assertEqual(upload.call_args.args[3], STORY)
             self.assertFalse(worker.run_one(('approved',)))
+
+    def queue_id(self):
+        with self.queue.connect() as db:
+            return db.execute('SELECT video_id FROM jobs').fetchone()['video_id']
+
+    def test_morning_cutoff_notifies_once_and_ignores_other_dates_and_excel(self):
+        book = self.root / 'research.xlsx'
+        book.touch()
+        folder = self.root / 'research_json'
+        folder.mkdir()
+        (folder / 'latest.json').write_text('{}', encoding='utf-8')
+        (folder / '2026-12-03.json').write_text('{}', encoding='utf-8')
+        api = self.mock_app.client
+        with patch('shorts_agent.intake.read_research') as fallback:
+            for hour, minute in [(8, 29), (8, 30), (8, 59)]:
+                self.assertFalse(scan(self.queue, self.review, book, datetime(2026, 12, 4, hour, minute, tzinfo=KST)))
+            api.chat_postMessage.assert_not_called()
+            self.assertTrue(scan(self.queue, self.review, book, datetime(2026, 12, 4, 9, 0, tzinfo=KST)))
+            restarted = Queue(self.queue.path)
+            self.assertFalse(scan(restarted, self.review, book, datetime(2026, 12, 4, 11, 0, tzinfo=KST)))
+            fallback.assert_not_called()
+        api.chat_postMessage.assert_called_once()
+        notice = api.chat_postMessage.call_args.kwargs['text']
+        self.assertIn('2026-12-04', notice)
+        self.assertIn('업로드되지 않았습니다', notice)
+        self.assertIsNone(restarted.claim())
+
+    def test_failed_card_update_is_retried_and_old_approval_stays_blocked(self):
+        self.queue.add([ITEM])
+        job = self.queue.claim()
+        self.queue.rendered(job, '0' * 64)
+        self.queue.reviewed(self.queue.claim(), 'F1', '123.456')
+        api = self.mock_app.client
+        self.review.reject(Mock(), self.body, {'value':ITEM['paper_id']+':1'},api,Mock())
+        modal = api.views_open.call_args.kwargs['view']
+        modal['state'] = {'values':{
+            'decision':{'choice':{'selected_option':{'value':'revise'}}},
+            'feedback':{'reason':{'value':'수정해 주세요'}},
+        }}
+        api.chat_update.side_effect = [OSError('timeout'), None]
+        with self.assertLogs('shorts', level='WARNING'):
+            self.review.submit(Mock(), self.body, modal)
+        self.assertFalse(self.queue.act(ITEM['paper_id'], 1, 'approve', 'U1'))
+        self.review.sync_revision_cards()
+        self.review.sync_revision_cards()
+        self.assertEqual(api.chat_update.call_count, 2)
 
     def test_cancel_deletes_video_and_slack_preview(self):
         self.queue.add([ITEM])

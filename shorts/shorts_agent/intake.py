@@ -189,10 +189,15 @@ def _workbook(path, day):
     return None
 
 
-def read_research(workbook: Path, day: date) -> list[dict] | None:
-    """Return a complete day's records, an empty completed day, or None while pending."""
+def read_daily_snapshot(workbook: Path, day: date) -> list[dict] | None:
+    """Read only the dated JSON published after the Excel save."""
     snapshot = workbook.parent / 'research_json' / f'{day.isoformat()}.json'
-    records = _snapshot(snapshot, day)
+    return _snapshot(snapshot, day)
+
+
+def read_research(workbook: Path, day: date) -> list[dict] | None:
+    """Read the requested day for a manually run sample, with legacy Excel support."""
+    records = read_daily_snapshot(workbook, day)
     if records is not None:
         return records
     return _workbook(workbook, day)

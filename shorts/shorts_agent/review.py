@@ -1,12 +1,17 @@
 """Slack Socket Mode review for a single channel and an explicit approver list."""
 import json
+import logging
 import re
+from html import escape
 from urllib.parse import urlsplit
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
+
+
+LOG = logging.getLogger('shorts.review')
 
 
 def text(value):
@@ -28,12 +33,12 @@ def source_link(url):
     return f'<{url.replace("&", "&amp;")}|논문 원문>'
 
 
-def blocks(job, story, permalink):
+def blocks(job, story, permalink, request):
     key = f"{job['video_id']}:{job['version']}"
     return [
         {'type':'header', 'text':text(story['title'][:150])},
         {'type':'section', 'text':{'type':'mrkdwn', 'text':(
-            f"버전 {job['version']} · SHA-256 `{job['sha256'][:12]}`\n"
+            f"{request}\n버전 {job['version']} · SHA-256 `{job['sha256'][:12]}`\n"
             f"{source_link(story['source_url'])} · <{permalink}|MP4 미리보기>"
         )}},
         {'type':'actions', 'elements':[
@@ -98,10 +103,12 @@ class Review:
             respond(text='영상 검수 권한이 없습니다.', response_type='ephemeral')
             return
         key = action.get('value')
-        action_key(key)
+        video_id, version = action_key(key)
         message_ts = (body.get('message') or {}).get('ts')
-        if message_ts:
+        if message_ts and self.queue.is_reviewable(video_id, version, message_ts):
             client.views_open(trigger_id=body['trigger_id'], view=rejection_modal(key, message_ts))
+        else:
+            respond(text='이미 처리됐거나 이전 버전입니다.', response_type='ephemeral')
 
     def submit(self, ack, body, view):
         if not self.authorized(body, require_channel=False):
@@ -119,8 +126,37 @@ class Review:
             video_id, version, action, body['user']['id'], feedback, message_ts=meta['message_ts'])
         if accepted:
             ack()
+            if action == 'revise':
+                self.sync_revision_cards()
         else:
             ack(response_action='errors', errors={'decision':'이미 처리됐거나 이전 버전입니다.'})
+
+    def sync_revision_cards(self):
+        for card in self.queue.pending_revision_cards():
+            status = f"버전 {card['version']} · 수정 진행 중"
+            title = card['title'][:150]
+            try:
+                self.app.client.chat_update(channel=self.channel, ts=card['message_ts'],
+                                            text=f'{escape(title, quote=False)} · {status}', blocks=[
+                    {'type':'header', 'text':text(title)},
+                    {'type':'section', 'text':text(status)},
+                ])
+            except (SlackApiError, OSError) as exc:
+                if not (isinstance(exc, SlackApiError) and exc.response.get('error') == 'message_not_found'):
+                    LOG.warning('Revision card update will retry for %s v%s (%s)',
+                                card['video_id'], card['version'], type(exc).__name__)
+                    continue
+            self.queue.revision_card_updated(card['video_id'], card['version'])
+
+    @property
+    def mentions(self):
+        return ' '.join(f'<@{user}>' for user in sorted(self.approvers))
+
+    def send_empty_day(self, day, *, missing):
+        reason = ('오늘 연구 논문이 업로드되지 않았습니다. (당일 JSON 없음 또는 읽기 실패)' if missing
+                  else '오늘 연구 데이터에 쇼츠로 제작할 논문이 없습니다.')
+        self.app.client.chat_postMessage(channel=self.channel, text=f'{self.mentions} {day} · {reason}',
+                                         unfurl_links=False, unfurl_media=False)
 
     def connect(self):
         identity = self.app.client.auth_test()
@@ -139,12 +175,11 @@ class Review:
         self.queue.preview_uploaded(job, file['id'])
         if not file.get('permalink'):
             file = client.files_info(file=file['id'])['file']
-        shares = file.get('shares', {})
-        share = next((item for scope in shares.values() for item in scope.get(self.channel, [])), None)
-        thread = {'thread_ts':share['ts']} if share and share.get('ts') else {}
-        message = client.chat_postMessage(channel=self.channel, text=f'{title} · 영상 검수',
-                                          blocks=blocks(job, story, file['permalink']),
-                                          unfurl_links=False, unfurl_media=False, **thread)
+        label = '수정 영상 재검수 요청' if job['version'] > 1 else '새 영상 검수 요청'
+        request = f'{self.mentions} {label}'
+        message = client.chat_postMessage(channel=self.channel, text=f'{request} · {escape(title, quote=False)}',
+                                          blocks=blocks(job, story, file['permalink'], request),
+                                          unfurl_links=False, unfurl_media=False)
         return file['id'], message['ts']
 
     def cancel_preview(self, preview):
