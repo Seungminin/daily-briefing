@@ -63,12 +63,12 @@ export function buildArchitecture(canvas, labels) {
     });
   }
 
-  function draw(time) {
+  function draw(time, cue) {
     context.clearRect(0, 0, width, height);
     context.lineJoin = 'round';
     context.lineCap = 'round';
     const surfaces = [];
-    const active = Math.floor(time / 0.75) % stations.length;
+    const active = cue === undefined ? Math.floor(time / 0.75) % stations.length : Math.min(stations.length - 1, cue);
 
     for (let index = 1; index < stations.length; index += 1) {
       const start = stations[index - 1];

@@ -6,15 +6,35 @@ from unittest.mock import patch
 
 from shorts_agent.production import (
     MediaError,
+    SAMPLE_RATE,
     _media_environment,
     assemble_timeline,
+    caption_boundaries,
     caption_chunks,
+    narration_sentences,
     validate_video_probe,
     write_captions,
 )
 
 
 class ProductionTests(unittest.TestCase):
+    def test_cue_boundary_prefers_measured_pause_inside_spoken_sentence(self):
+        import numpy as np
+
+        waveform = np.full(SAMPLE_RATE * 3, 0.1, dtype=np.float32)
+        waveform[int(SAMPLE_RATE * 1.65):int(SAMPLE_RATE * 1.77)] = 0
+        edges = caption_boundaries("자료를 보고, 결과를 읽습니다.", waveform, 2)
+        self.assertEqual(edges[0], 0)
+        self.assertAlmostEqual(edges[1], 1.71)
+        self.assertEqual(edges[-1], 3)
+
+    def test_narration_stays_whole_with_separate_readable_cues(self):
+        self.assertEqual(narration_sentences({
+            "narration": "예시를 바꾸니, 에이유씨가 올랐습니다. 차이는 삼 포인트입니다.",
+            "subtitles": ["예시를 바꾸니", "AUC 개선", "약 3포인트"],
+        }), [("예시를 바꾸니, 에이유씨가 올랐습니다.", ["예시를 바꾸니", "AUC 개선"]),
+             ("차이는 삼 포인트입니다.", ["약 3포인트"])])
+
     def test_media_subprocess_environment_excludes_credentials(self):
         with TemporaryDirectory() as temporary:
             temporary = Path(temporary)

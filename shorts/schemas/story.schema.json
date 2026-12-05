@@ -2,23 +2,123 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["title", "description", "hashtags", "source_url", "evidence", "scenes"],
+  "required": [
+    "title",
+    "title_lines",
+    "source_url",
+    "evidence",
+    "youtube",
+    "scenes"
+  ],
   "properties": {
-    "title": {"type": "string"},
-    "description": {"type": "string"},
-    "hashtags": {"type": "array", "items": {"type": "string"}},
-    "source_url": {"type": "string"},
+    "title": {
+      "type": "string"
+    },
+    "title_lines": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "source_url": {
+      "type": "string"
+    },
     "evidence": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "url", "locator", "claim"],
+        "required": [
+          "id",
+          "url",
+          "locator",
+          "claim"
+        ],
         "properties": {
-          "id": {"type": "string"},
-          "url": {"type": "string"},
-          "locator": {"type": "string"},
-          "claim": {"type": "string"}
+          "id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "locator": {
+            "type": "string"
+          },
+          "claim": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "youtube": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "summary",
+        "paper_title",
+        "authors",
+        "affiliation",
+        "published_date",
+        "findings",
+        "limitation",
+        "topic_hashtags"
+      ],
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "paper_title": {
+          "type": "string"
+        },
+        "authors": {
+          "type": "string"
+        },
+        "affiliation": {
+          "type": "string"
+        },
+        "published_date": {
+          "type": "string"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "text",
+              "source_ref"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "source_ref": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "limitation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text",
+            "source_ref"
+          ],
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "source_ref": {
+              "type": "string"
+            }
+          }
+        },
+        "topic_hashtags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -27,14 +127,76 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["kind", "heading", "narration", "caption", "source_ref", "visual_nodes"],
+        "required": [
+          "kind",
+          "heading",
+          "narration",
+          "subtitles",
+          "source_ref",
+          "visual_nodes",
+          "metrics"
+        ],
         "properties": {
-          "kind": {"type": "string", "enum": ["hook", "background", "method", "results", "application", "takeaway"]},
-          "heading": {"type": "string"},
-          "narration": {"type": "string"},
-          "caption": {"type": "string"},
-          "source_ref": {"type": ["string", "null"]},
-          "visual_nodes": {"type": "array", "items": {"type": "string"}}
+          "kind": {
+            "type": "string",
+            "enum": [
+              "hook",
+              "background",
+              "method",
+              "data",
+              "results",
+              "comparison",
+              "application",
+              "takeaway"
+            ]
+          },
+          "heading": {
+            "type": "string"
+          },
+          "narration": {
+            "type": "string"
+          },
+          "subtitles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "source_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visual_nodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "label",
+                "value",
+                "unit"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "number"
+                },
+                "unit": {
+                  "type": "string"
+                }
+              }
+            }
+          }
         }
       }
     }

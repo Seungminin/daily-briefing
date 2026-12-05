@@ -145,7 +145,7 @@ class Worker:
         try:
             if job['state'] == 'rendering':
                 from .editorial import build_story
-                from .production import produce
+                from .production import NarrationTimingError, produce
                 directory.mkdir(parents=True, exist_ok=True)
                 if story_path.is_file():
                     story = json.loads(story_path.read_text(encoding='utf-8'))
@@ -157,7 +157,16 @@ class Worker:
                     story = build_story(job['item'], directory / 'editorial',
                                         feedback=job['feedback'], previous=previous)
                     atomic_json(story_path, story)
-                if produce(story, directory).resolve() != path.resolve():
+                try:
+                    output = produce(story, directory)
+                except NarrationTimingError as exc:
+                    instructions = ("Adjust only the length of the spoken Korean and its synchronized subtitles "
+                                    f"to fit the measured timing. Preserve the verified numbers and scene facts. {exc}")
+                    feedback = "\n".join(filter(None, [job['feedback'], instructions]))
+                    story = build_story(job['item'], directory / 'editorial', feedback=feedback, previous=story)
+                    atomic_json(story_path, story)
+                    output = produce(story, directory)
+                if output.resolve() != path.resolve():
                     raise RuntimeError('Unexpected video output path')
                 self.queue.rendered(job, digest(path))
             elif job['state'] == 'posting':

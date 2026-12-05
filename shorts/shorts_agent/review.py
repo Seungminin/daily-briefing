@@ -35,12 +35,21 @@ def source_link(url):
 
 def blocks(job, story, permalink, request):
     key = f"{job['video_id']}:{job['version']}"
+    youtube_details = []
+    if 'youtube' in story:
+        from .youtube_upload import upload_metadata
+        description = upload_metadata(story)['snippet']['description']
+        youtube_details = [
+            {'type': 'section', 'text': text(description[start:start + 2900])}
+            for start in range(0, len(description), 2900)
+        ]
     return [
         {'type':'header', 'text':text(story['title'][:150])},
         {'type':'section', 'text':{'type':'mrkdwn', 'text':(
             f"{request}\n버전 {job['version']} · SHA-256 `{job['sha256'][:12]}`\n"
             f"{source_link(story['source_url'])} · <{permalink}|MP4 미리보기>"
         )}},
+        *youtube_details,
         {'type':'actions', 'elements':[
             {'type':'button','action_id':'shorts_approve','text':text('비공개 업로드 승인'),
              'style':'primary','value':key},

@@ -21,23 +21,76 @@ class SlackRejected(QueueError):
     """Slack explicitly declined the post, which can be safely retried."""
 
 
+OPENING_TAGS = ("#논문한컷", "#연구쇼츠", "#Shorts")
+DISCLOSURES = (
+    "영상의 수치는 논문에서 보고된 결과이며, 적용 가능성은 AI의 해석입니다.",
+    "이 영상의 음성·그래픽은 AI로 생성되었습니다.",
+)
+
+
+def _description_line(value):
+    if not isinstance(value, str) or not value.strip():
+        raise QueueError("YouTube description entries must each be a single populated line.")
+    return " ".join(value.split())
+
+
+def _structured_description(data, source):
+    if not isinstance(data, dict):
+        raise QueueError("The approved YouTube description must be structured.")
+    findings, tags, limitation = (data.get(field) for field in ("findings", "topic_hashtags", "limitation"))
+    if (not isinstance(findings, list) or not 3 <= len(findings) <= 4
+            or any(not isinstance(entry, dict) for entry in findings)
+            or not isinstance(limitation, dict)):
+        raise QueueError("The YouTube description requires three or four findings and a limitation.")
+    if (not isinstance(tags, list) or len(tags) > 2
+            or any(not isinstance(tag, str) or not re.fullmatch(r"#[\w]+", tag) for tag in tags)):
+        raise QueueError("Use at most two valid subject hashtags.")
+    summary = data.get("summary")
+    if (not isinstance(summary, str) or len(summary.strip().splitlines()) != 1
+            or re.search(r"[.!?。！？]\s+\S|https?://|#",
+                         summary.strip())):
+        raise QueueError("The summary must be one sentence on its own line, without links or hashtags.")
+    seen = {tag.casefold() for tag in OPENING_TAGS}
+    topic_tags = []
+    for tag in tags:
+        if tag.casefold() not in seen:
+            seen.add(tag.casefold())
+            topic_tags.append(tag)
+    paper_title, authors, affiliation, day = (
+        _description_line(data.get(field)) for field in ("paper_title", "authors", "affiliation", "published_date")
+    )
+    return "\n".join([
+        " ".join(OPENING_TAGS), _description_line(summary), "",
+        f"논문: {paper_title}", f"저자·소속: {authors} · {affiliation}", f"발표일: {day}",
+        f"원문: {_description_line(source)}", "",
+        *(f"• {_description_line(entry.get('text'))}" for entry in findings),
+        f"한계: {_description_line(limitation.get('text'))}", "",
+        *DISCLOSURES, *(["", " ".join(topic_tags)] if topic_tags else []),
+    ])
+
+
 def upload_metadata(manifest):
     title = manifest.get("title")
-    description = manifest.get("description")
     source = manifest.get("source_url")
-    hashtags = manifest.get("hashtags")
     if (not isinstance(title, str) or not title.strip() or len(title) > 100
-            or not isinstance(description, str) or not isinstance(source, str)
-            or not source.startswith(("https://", "http://"))
-            or not isinstance(hashtags, list) or not all(isinstance(tag, str) for tag in hashtags)):
+            or not isinstance(source, str) or not source.startswith(("https://", "http://"))):
         raise QueueError("The approved YouTube metadata is invalid.")
-    tags = " ".join(f"#{tag.strip().lstrip('#')}" for tag in hashtags if tag.strip().lstrip("#"))
-    description = "\n\n".join(filter(None, [description.strip(), source, tags]))
+    status = {"privacyStatus": "private"}
+    if "youtube" in manifest:
+        description = _structured_description(manifest["youtube"], source)
+        status["containsSyntheticMedia"] = True
+    else:
+        description, hashtags = manifest.get("description"), manifest.get("hashtags")
+        if (not isinstance(description, str) or not isinstance(hashtags, list)
+                or not all(isinstance(tag, str) for tag in hashtags)):
+            raise QueueError("The approved YouTube metadata is invalid.")
+        tags = " ".join(f"#{tag.strip().lstrip('#')}" for tag in hashtags if tag.strip().lstrip("#"))
+        description = "\n\n".join(filter(None, [description.strip(), source, tags]))
     if len(description.encode("utf-8")) > 5000 or any(char in title + description for char in "<>"):
         raise QueueError("The approved title or description exceeds YouTube metadata constraints.")
     return {
         "snippet": {"title": title.strip(), "description": description, "categoryId": "28"},
-        "status": {"privacyStatus": "private"},
+        "status": status,
     }
 
 

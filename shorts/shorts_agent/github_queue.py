@@ -281,7 +281,11 @@ def publish_approval(video_id: str, version: int, video: Path, story: dict, *,
     approval = Approval(video_id, version, hashlib.sha256(media).hexdigest())
     if expected_sha256 is not None and approval.sha256 != expected_sha256:
         raise QueueError("The local MP4 no longer matches the approved SHA-256 hash.")
-    manifest = {field: story[field] for field in ("title", "description", "hashtags", "source_url")}
+    manifest = {field: story[field] for field in ("title", "source_url")}
+    if "youtube" in story:
+        manifest["youtube"] = story["youtube"]
+    else:
+        manifest.update(description=story["description"], hashtags=story["hashtags"])
     manifest.update({"video_id": video_id, "version": version, "sha256": approval.sha256, "status": "approved"})
 
     environ = os.environ if environ is None else environ

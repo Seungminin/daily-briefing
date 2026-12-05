@@ -23,7 +23,7 @@ Set-Location shorts
 .\.venv\Scripts\python.exe -B -m shorts_agent sample --day 2026-12-04 --index 1
 ```
 
-`sample`은 검증된 연구 항목을 `runtime/sample`에 저장한다. 여섯 장면의 한국어 내레이션을 Supertonic으로 합성한 뒤 실제 음성 길이로 타임라인과 자막을 맞춘다. Three.js 아키텍처 그래프와 HyperFrames를 CPU 기반으로 렌더링한다. 영상이 1080×1920, H.264/AAC, 45–60초 조건을 통과해야 검수 대상으로 등록된다. 음성 합성과 렌더러는 각각 단일 작업자로 실행하며 서비스 프로세스는 Windows에서 낮은 우선순위를 사용한다. 렌더러 설치 세부 설정은 [media/setup.ps1](media/setup.ps1)에 있다.
+`sample`은 검증된 연구 항목을 `runtime/sample`에 저장한다. 새 대본은 Drive의 `research-shorts-skills.zip`에서 가져온 [대본](skills/research-shorts-script/SKILL.md), [음성·자막](skills/research-shorts-voice-sync/SKILL.md), [장면](skills/research-shorts-visuals/SKILL.md), [검수](skills/research-shorts-render-qa/SKILL.md) 지침을 사용한다. 문장별 Supertonic M1 음성에서 절 사이의 쉼을 찾아 자막 시각을 정한다. 여덟 장면과 출처 카드에 논문 결과·AI 해석·한계 배지를 표시한다. 성능 그래프, 데이터 구성, Three.js 구조도를 HyperFrames에서 CPU 기반으로 렌더링한다. 실제 MP4의 1080×1920, H.264/AAC, 45–60초 및 음량을 검사한 뒤 검수 대상으로 등록한다. 음성 합성과 렌더러는 각각 단일 작업자로 실행하며 서비스는 Windows에서 낮은 우선순위를 사용한다. [렌더러 설치](media/setup.ps1)
 
 ## Slack 앱과 승인자 등록
 
@@ -39,7 +39,7 @@ Set-Location shorts
 3. Google Cloud Console에서 YouTube Data API v3를 켠다. Google Auth Platform에서 동의 화면과 시청자 설정을 완료하고 YouTube 채널 계정을 허용한다. **Desktop app** OAuth 클라이언트를 만든 뒤 다운로드한 JSON을 `%LOCALAPPDATA%\AI-Research-Shorts\secrets\youtube-oauth-client.json`에 보관한다. [Google 데스크톱 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app)
 4. `shorts` 폴더에서 `.\.venv\Scripts\python.exe -m pip install google-auth-oauthlib==1.5.0`을 한 번 실행하고, `.\.venv\Scripts\python.exe -B -m shorts_agent.youtube_oauth`를 실행한다. 열린 브라우저에서 업로드할 YouTube 채널을 관리하는 계정으로 로그인하고 업로드 권한을 승인한다. 같은 비공개 폴더의 `youtube-upload.env`에 GitHub Secrets에 넣을 세 값이 저장된다. 외부 앱의 동의 화면이 Testing 상태면 YouTube 범위의 Refresh Token은 7일 후 만료된다. [Google OAuth 토큰 수명](https://developers.google.com/identity/protocols/oauth2#expiration)
 5. 비공개 업로드 저장소의 **Settings → Secrets and variables → Actions**에서 Repository Secrets `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`, `SHORTS_SLACK_BOT_TOKEN`을 등록한다. Repository Variables에는 `SHORTS_SLACK_CHANNEL_ID`를 넣는다. `SHORTS_QUEUE_BRANCH`는 기본값 `video-queue`를 바꿀 때만 설정한다. 서버 `.env`에도 같은 브랜치명을 사용한다. [GitHub Actions Secrets](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions)
-6. 업로드 작업은 `workflow_dispatch` 요청을 받은 뒤 비공개 큐에서 최신 승인과 MP4의 SHA-256을 다시 확인한다. YouTube는 `private`로만 등록하고 완료 링크를 Slack에 게시한다. 큐의 `research-shorts/<video_id>/receipt.json`이 `uploading`에 남으면 YouTube Studio에서 업로드 여부를 먼저 대조한다. `uploaded`에서 재실행하면 Slack 알림만 처리한다. `notifying`에 남으면 Slack 채널 이력을 확인한다. [YouTube `videos.insert`](https://developers.google.com/youtube/v3/docs/videos/insert)
+6. 업로드 작업은 `workflow_dispatch` 요청을 받은 뒤 비공개 큐에서 최신 승인과 MP4의 SHA-256을 다시 확인한다. YouTube는 `private`로만 등록하고 완료 링크를 Slack에 게시한다. 새 제작본의 설명은 첫 줄의 `#논문한컷 #연구쇼츠 #Shorts`, 한 문장 요약, 논문·저자·소속·발표일·원문, 근거가 있는 결과 3~4줄, 한계, AI 고지 두 줄, 주제 태그 최대 두 개 순이다. Slack 검수 카드에서 같은 설명을 볼 수 있다. 큐의 `research-shorts/<video_id>/receipt.json`이 `uploading`에 남으면 YouTube Studio에서 업로드 여부를 먼저 대조한다. `uploaded`에서 재실행하면 Slack 알림만 처리한다. `notifying`에 남으면 Slack 채널 이력을 확인한다. [YouTube `videos.insert`](https://developers.google.com/youtube/v3/docs/videos/insert)
 
 ## 상시 실행과 점검
 

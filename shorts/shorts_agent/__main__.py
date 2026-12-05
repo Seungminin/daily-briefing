@@ -18,7 +18,7 @@ def sample(day, index):
         if not items or not 1 <= index <= len(items):
             raise RuntimeError('The requested date/index has no completed research item')
         item = items[index - 1]
-        folder = RUNTIME / 'sample' / f"{day}-{item['paper_id']}"
+        folder = RUNTIME / 'sample' / f"{day}-{item['paper_id']}-research-v2"
         folder.mkdir(parents=True, exist_ok=True)
         story_file = folder / 'story.json'
         if story_file.is_file():

@@ -27,6 +27,11 @@ CUE_GAP = 0.14
 SCENE_GAP = 0.36
 END_PAD = 0.72
 SCENE_KINDS = ("hook", "background", "method", "results", "application", "takeaway")
+SENTENCE_BREAK = re.compile(r"(?<=[.!?。！？])\s+")
+CLAUSE_BREAK = re.compile(r"(?<=[,.!?…，。！？])\s+")
+SENTENCE_GAP = 0.22
+RESEARCH_SCENE_GAP = 0.25
+MIN_CUE = 0.60
 MEDIA_ENVIRONMENT = {
     "APPDATA", "COMSPEC", "HOME", "HOMEDRIVE", "HOMEPATH", "LANG", "LOCALAPPDATA", "LOGNAME",
     "PATH", "PATHEXT", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "SYSTEMDRIVE", "SYSTEMROOT",
@@ -36,6 +41,70 @@ MEDIA_ENVIRONMENT = {
 
 class MediaError(RuntimeError):
     """A Shorts media tool or deliverable failed validation."""
+
+
+class NarrationTimingError(MediaError):
+    """The rendered speech needs a shorter or longer editorial script."""
+
+
+def narration_sentences(scene):
+    subtitles = scene["subtitles"]
+    sentences = SENTENCE_BREAK.split(" ".join(scene["narration"].split()))
+    if (not isinstance(subtitles, list) or not subtitles
+            or any(not isinstance(line, str) or not line.strip() or len(line) > 16 or len(line.splitlines()) > 1
+                   for line in subtitles)):
+        raise ValueError("Each separate screen subtitle must be one line of up to 16 characters")
+    result, consumed = [], 0
+    for sentence in sentences:
+        count = len(CLAUSE_BREAK.split(sentence))
+        result.append((sentence, subtitles[consumed:consumed + count]))
+        consumed += count
+    if consumed != len(subtitles):
+        raise ValueError("Korean narration clauses and subtitles must match one-to-one")
+    return result
+
+
+def caption_boundaries(utterance, audio, count):
+    """Find pauses near spoken-clause boundaries, falling back to a proportional split."""
+    import numpy as np
+
+    duration = len(audio) / SAMPLE_RATE
+    if count == 1:
+        return [0.0, duration]
+    if duration < count * MIN_CUE:
+        raise NarrationTimingError("An utterance has too many short subtitle clauses. Join short clauses.")
+    step = SAMPLE_RATE // 100
+    windows = audio[:len(audio) // step * step].reshape(-1, step)
+    quiet = np.sqrt(np.mean(windows ** 2, axis=1)) < 10 ** (-35 / 20)
+    changes = np.flatnonzero(np.diff(np.r_[False, quiet, False]))
+    pauses = [(first + last) / 200 for first, last in zip(changes[::2], changes[1::2])
+              if last - first >= 8]
+    weights = [sum(char.isalnum() for char in clause) or 1 for clause in CLAUSE_BREAK.split(utterance)]
+    total = sum(weights)
+    boundaries = [0.0]
+    for index in range(1, count):
+        earliest = boundaries[-1] + MIN_CUE
+        latest = duration - (count - index) * MIN_CUE
+        target = min(latest, max(earliest, duration * sum(weights[:index]) / total))
+        matches = [pause for pause in pauses if earliest <= pause <= latest and abs(pause - target) <= 0.55]
+        boundaries.append(min(matches, key=lambda pause: abs(pause - target), default=target))
+    return [*boundaries, duration]
+
+
+def _trim_utterance(audio):
+    """Remove model lead-in/tail silence while retaining space for quiet consonants."""
+    import numpy as np
+
+    step = SAMPLE_RATE // 100
+    pad = (-len(audio)) % step
+    signal = np.pad(audio, (0, pad)) if pad else audio
+    windows = signal.reshape(-1, step)
+    active = np.flatnonzero(np.sqrt(np.mean(windows ** 2, axis=1)) >= 10 ** (-45 / 20))
+    if not len(active):
+        return audio
+    start = max(0, (active[0] - 6) * step)
+    end = min(len(audio), (active[-1] + 9) * step)
+    return audio[start:end]
 
 
 def caption_chunks(text: str) -> list[str]:
@@ -163,6 +232,13 @@ def _synthesize(scenes: list[dict], output: Path) -> dict:
               intra_op_num_threads=1, inter_op_num_threads=1)
     if tts.sample_rate != SAMPLE_RATE:
         raise MediaError(f"Expected a Supertonic voice sampled at {SAMPLE_RATE} Hz.")
+    if "subtitles" in scenes[0]:
+        rng = np.random.get_state()
+        try:
+            np.random.seed(1107)
+            return _synthesize_research(scenes, output, tts)
+        finally:
+            np.random.set_state(rng)
     style = tts.get_voice_style(os.environ.get("SHORTS_TTS_VOICE", "F1"))
     timing, samples = [], []
     rng = np.random.get_state()
@@ -196,6 +272,70 @@ def _synthesize(scenes: list[dict], output: Path) -> dict:
     return assemble_timeline(timing)
 
 
+def _synthesize_research(scenes, output, tts):
+    import numpy as np
+
+    style = tts.get_voice_style("M1")
+    timing = []
+    position = 0
+    with wave.open(str(output), "wb") as wav:
+        wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+
+        def pause(seconds):
+            nonlocal position
+            frames = round(seconds * SAMPLE_RATE)
+            wav.writeframesraw(bytes(frames * 2))
+            position += frames
+
+        pause(START_PAD)
+        for index, scene in enumerate(scenes):
+            start = 0.0 if index == 0 else position / SAMPLE_RATE
+            captions = []
+            for turn, (utterance, subtitles) in enumerate(narration_sentences(scene)):
+                if turn:
+                    pause(SENTENCE_GAP)
+                speech, _ = tts.synthesize(utterance, style, total_steps=10, speed=1.08, lang="ko")
+                samples = np.asarray(speech, dtype=np.float32).reshape(-1)
+                if not samples.size or not np.isfinite(samples).all() or np.max(np.abs(samples)) < 0.001:
+                    raise MediaError(f"Supertonic returned invalid speech for {scene['kind']}.")
+                samples = _trim_utterance(samples)
+                edges = caption_boundaries(utterance, samples, len(subtitles))
+                offset = position / SAMPLE_RATE
+                captions.extend({"text": text, "start": offset + first, "end": offset + last}
+                                for text, first, last in zip(subtitles, edges, edges[1:]))
+                wav.writeframesraw((samples.clip(-1, 1) * 32767).astype("<i2").tobytes())
+                position += len(samples)
+            last_scene = index == len(scenes) - 1
+            pause(max(END_PAD, 2.9 - (position / SAMPLE_RATE - start)) if last_scene else RESEARCH_SCENE_GAP)
+            timing.append({"start": start, "end": position / SAMPLE_RATE, "cues": captions})
+
+    natural = position / SAMPLE_RATE
+    longest = max(timing[:-1], key=lambda scene: scene["end"] - scene["start"])
+    longest_duration = longest["end"] - longest["start"]
+    scene_limit_frames = math.floor(natural * FPS * 7.0 / longest_duration)
+    frames = max(MIN_DURATION * FPS + 1, min(MAX_DURATION * FPS - 1, math.ceil(natural * FPS), scene_limit_frames))
+    duration = frames / FPS
+    tempo = natural / duration
+    if not 0.88 <= tempo <= 1.15:
+        kind = scenes[timing.index(longest)]["kind"]
+        raise NarrationTimingError(f"Speech measures {natural:.1f}s; the {kind} scene measures {longest_duration:.1f}s. "
+                                   "Fit 45–60s and seven seconds per scene with tempo between 0.88 and 1.15.")
+    if longest_duration / tempo > 7.01:
+        kind = scenes[timing.index(longest)]["kind"]
+        raise NarrationTimingError(f"The {kind} scene lasts {(longest['end'] - longest['start']) / tempo:.1f}s. "
+                                   "Shorten the longest scenes to seven seconds or less.")
+    for scene in timing:
+        scene["start"] /= tempo
+        scene["end"] /= tempo
+        for cue in scene["cues"]:
+            cue["start"] /= tempo
+            cue["end"] /= tempo
+            if cue["end"] - cue["start"] < MIN_CUE - 0.001:
+                raise NarrationTimingError("An on-screen subtitle is shorter than 0.6s. Join short clauses.")
+    timing[-1]["end"] = duration
+    return {"duration": duration, "tempo": tempo, "scenes": timing}
+
+
 def _prepare_composition(story: dict, timeline: dict, composition: Path) -> None:
     modules = MEDIA_DIR / "node_modules"
     for filename in ("three.module.js", "three.core.js"):
@@ -212,18 +352,59 @@ def _prepare_composition(story: dict, timeline: dict, composition: Path) -> None
         "duration": timeline["duration"],
         "scenes": [{**scene, **timing} for scene, timing in zip(story["scenes"], timeline["scenes"])],
     }
+    if "title_lines" in story:
+        render_data["titleLines"] = story["title_lines"]
     escaped_data = json.dumps(render_data, ensure_ascii=False).replace("<", r"\u003c")
     index = (MEDIA_DIR / "index.html").read_text(encoding="utf-8")
     index = index.replace("__DURATION__", f"{timeline['duration']:.9f}").replace("__RENDER_DATA__", escaped_data)
     (composition / "index.html").write_text(index, encoding="utf-8")
 
 
+def _write_effects(timeline, path):
+    """Create quiet, original transition tones scheduled on scene/caption cues."""
+    import numpy as np
+
+    track = np.zeros(round(timeline["duration"] * SAMPLE_RATE), dtype=np.float32)
+    time = np.arange(round(0.15 * SAMPLE_RATE)) / SAMPLE_RATE
+    envelope = np.sin(np.pi * time / 0.15) ** 2
+    for index, scene in enumerate(timeline["scenes"]):
+        cues = [(scene["start"], 190 + 20 * (index % 3), 0.020)]
+        if len(scene["cues"]) > 1:
+            cues.append((scene["cues"][-1]["start"], 410 + 35 * (index % 4), 0.012))
+        for position, pitch, volume in cues:
+            first = round(position * SAMPLE_RATE)
+            last = first + len(time)
+            track[first:last] += volume * envelope * np.sin(2 * np.pi * pitch * time)
+    with wave.open(str(path), "wb") as stream:
+        stream.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+        stream.writeframes((track * 32767).astype("<i2").tobytes())
+
+
+def _check_loudness(ffmpeg, video, env):
+    log = video.parent / "loudness.log"
+    _run([ffmpeg, "-hide_banner", "-nostats", "-cpucount", "1", "-threads", "1", "-i", str(video),
+          "-vn", "-af", "ebur128", "-f", "null", "-"], log=log, timeout=90, env=env)
+    values = re.findall(r"I:\s+(-?[\d.]+) LUFS", log.read_text(encoding="utf-8", errors="replace"))
+    if not values or not -22 <= float(values[-1]) <= -10:
+        raise MediaError("The rendered speech loudness must stay between -22 and -10 LUFS.")
+    return float(values[-1])
+
+
 def produce(story: dict, directory: Path) -> Path:
     """Render and verify one story, then publish the verified MP4 in its version directory."""
     directory = directory.resolve()
     scenes = story["scenes"]
-    if tuple(scene["kind"] for scene in scenes) != SCENE_KINDS or any(not scene["narration"].strip() for scene in scenes):
-        raise MediaError("Expected all six editorial scenes in order with Korean narration.")
+    if "title_lines" in story:
+        from .editorial import validate_story
+        validate_story(story)
+        scenes = [*scenes, {"kind": "source", "heading": "논문 원문",
+                           "narration": "논문 원문은 영상 설명에서 확인하세요.",
+                           "subtitles": ["원문은 영상 설명에서 확인"],
+                           "visual_nodes": [story["youtube"]["paper_title"], story["youtube"]["published_date"]],
+                           "metrics": []}]
+    elif tuple(scene["kind"] for scene in scenes) != SCENE_KINDS or any(not scene["narration"].strip() for scene in scenes):
+        raise MediaError("Expected all six legacy scenes in order with Korean narration.")
+    story = {**story, "scenes": scenes}
     ffmpeg, ffprobe = _media_binary("ffmpeg"), _media_binary("ffprobe")
     node = shutil.which(os.environ.get("SHORTS_NODE", "node"))
     if not node or not (MEDIA_DIR / "node_modules" / "hyperframes" / "dist" / "cli.js").is_file():
@@ -247,12 +428,19 @@ def produce(story: dict, directory: Path) -> Path:
         f"atempo={timeline['tempo']:.12f},loudnorm=I=-16:TP=-1.5:LRA=11,"
         f"aresample={SAMPLE_RATE},apad,atrim=duration={timeline['duration']:.9f}"
     )
+    audio_args = ["-af", audio_filter]
+    if "title_lines" in story:
+        effects = directory / "effects.wav"
+        _write_effects(timeline, effects)
+        audio_args = ["-i", str(effects), "-filter_complex_threads", "1", "-filter_complex",
+                      f"[0:a]{audio_filter}[voice];[voice][1:a]amix=inputs=2:duration=first:normalize=0"]
     _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-cpucount", "1", "-threads", "1",
-          "-filter_threads", "1", "-i", str(raw_audio), "-af", audio_filter, "-threads", "1",
+          "-filter_threads", "1", "-i", str(raw_audio), *audio_args, "-threads", "1",
           "-c:a", "pcm_s16le", str(narration)], log=directory / "narration.log", timeout=90, env=env)
     raw_audio.unlink()
     shutil.copyfile(narration, composition / "narration.wav")
     write_captions(timeline, directory / "captions.vtt")
+    (directory / "timing.json").write_text(json.dumps(timeline, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     _prepare_composition(story, timeline, composition)
 
     pending_video = directory / "video.pending.mp4"
@@ -280,8 +468,10 @@ def produce(story: dict, directory: Path) -> Path:
                             env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     probe = json.loads(result.stdout)
     probe["format"]["filename"] = "video.mp4"
-    (directory / "ffprobe.json").write_text(json.dumps(probe, indent=2) + "\n", encoding="utf-8")
     validate_video_probe(probe, timeline["duration"])
+    if "title_lines" in story:
+        probe["integrated_lufs"] = _check_loudness(ffmpeg, pending_video, env)
+    (directory / "ffprobe.json").write_text(json.dumps(probe, indent=2) + "\n", encoding="utf-8")
     video = directory / "video.mp4"
     pending_video.replace(video)
     return video

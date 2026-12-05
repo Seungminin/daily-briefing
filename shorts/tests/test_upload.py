@@ -50,6 +50,31 @@ class MemoryQueue:
 
 
 class UploadTests(unittest.TestCase):
+    def test_structured_description_preserves_line_order_and_disclosures(self):
+        from shorts_agent.youtube_upload import upload_metadata
+
+        manifest = {
+            "title": "데이터 구성의 효과 #Shorts", "source_url": "https://example.org/paper",
+            "youtube": {"summary": "데이터 구성에 따라 신용평가 성능이 개선됐습니다.",
+                        "paper_title": "Data Presentation", "authors": "Tanna 외",
+                        "affiliation": "Lexsi Labs", "published_date": "2026-05-18",
+                        "findings": [{"text": "기준 AUC 0.703", "source_ref": "table2"},
+                                     {"text": "비교 AUC 0.734", "source_ref": "table2"},
+                                     {"text": "신용 데이터 2종", "source_ref": "data"}],
+                        "limitation": {"text": "두 신용 데이터에 한정", "source_ref": "limits"},
+                        "topic_hashtags": ["#TabPFN", "#신용평가"]},
+        }
+        payload = upload_metadata(manifest)
+        lines = payload["snippet"]["description"].splitlines()
+        self.assertEqual(lines[:2], ["#논문한컷 #연구쇼츠 #Shorts", manifest["youtube"]["summary"]])
+        self.assertEqual(lines[-1], "#TabPFN #신용평가")
+        self.assertIn("한계: 두 신용 데이터에 한정", lines)
+        self.assertIn("원문: https://example.org/paper", lines)
+        self.assertEqual(payload["status"], {"privacyStatus": "private", "containsSyntheticMedia": True})
+        manifest["youtube"]["summary"] += "\n별도의 고지입니다."
+        with self.assertRaisesRegex(QueueError, "one sentence"):
+            upload_metadata(manifest)
+
     def setUp(self):
         self.approval = Approval(VIDEO_ID, 2, SHA256)
         self.queue = MemoryQueue()
