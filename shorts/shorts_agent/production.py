@@ -21,6 +21,7 @@ FPS = 24
 SAMPLE_RATE = 44100
 MIN_DURATION = 45
 MAX_DURATION = 60
+MAX_TEMPO = 1.5
 START_PAD = 0.16
 CUE_GAP = 0.14
 SCENE_GAP = 0.36
@@ -58,10 +59,12 @@ def assemble_timeline(clips: list[list[tuple[str, float]]]) -> dict:
     natural_duration = START_PAD + END_PAD + SCENE_GAP * (len(clips) - 1)
     for scene in clips:
         natural_duration += sum(duration for _, duration in scene) + CUE_GAP * (len(scene) - 1)
-    frames = max(45 * FPS + 1, min(59 * FPS, math.ceil(natural_duration * FPS)))
+    frames = max(MIN_DURATION * FPS + 1, min((MAX_DURATION - 1) * FPS, math.ceil(natural_duration * FPS)))
+    if natural_duration > frames / FPS * MAX_TEMPO:
+        frames = min(MAX_DURATION * FPS - 1, math.ceil(natural_duration / MAX_TEMPO * FPS))
     duration = frames / FPS
     tempo = natural_duration / duration
-    if not 0.65 <= tempo <= 1.5:
+    if not 0.65 <= tempo <= MAX_TEMPO:
         raise MediaError(f"Narration is {natural_duration:.1f}s before timing adjustment. Revise the script for a 45–60 second short.")
 
     cursor = 0.0

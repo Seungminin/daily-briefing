@@ -74,3 +74,12 @@ class ProductionTests(unittest.TestCase):
         for streams in ([video], [{**video, "width": 720}, audio], [video, {**audio, "duration": "2"}]):
             with self.assertRaises(MediaError):
                 validate_video_probe({**probe, "streams": streams})
+
+    def test_revision_uses_remaining_frames_before_exceeding_tempo_limit(self):
+        clips = [[("긴 문장", 14.4)]] * 6
+        timeline = assemble_timeline(clips)
+        self.assertGreater(timeline['duration'], 59)
+        self.assertLess(timeline['duration'], 60)
+        self.assertLessEqual(timeline['tempo'], 1.5)
+        with self.assertRaises(MediaError):
+            assemble_timeline([[('지나치게 긴 문장', 20.0)]] * 6)
