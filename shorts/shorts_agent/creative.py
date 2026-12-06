@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import textwrap
 import wave
 from html.parser import HTMLParser
 
@@ -118,7 +119,7 @@ def synthesize(scenes, output, tts):
             position += frames
 
         for scene in scenes:
-            start, cues = position / rate, []
+            start, cues, utterances = position / rate, [], []
             for index, line in enumerate(scene['speech']):
                 if voice is None:
                     voice = tts.get_voice_style('M1')
@@ -133,10 +134,22 @@ def synthesize(scenes, output, tts):
                 cue_start = position / rate
                 wav.writeframesraw((audio.clip(-1, 1) * 32767).astype('<i2').tobytes())
                 position += len(audio)
-                captions = ' '.join(line['text'].split())
-                cues.append({'text': captions, 'start': cue_start, 'end': position / rate})
+                text = ' '.join(line['text'].split())
+                parts = textwrap.wrap(text, width=16, break_long_words=False, break_on_hyphens=False)
+                if any(len(part) > 16 for part in parts):
+                    raise production.NarrationTimingError(
+                        f"An unbroken caption token exceeds 16 characters in {scene['kind']}. "
+                        "Use a shorter display label or put spaces at natural word boundaries."
+                    )
+                timing = production.caption_boundaries(spoken, audio, len(parts), phrases=parts)
+                cues.extend({'text': part, 'start': cue_start + first, 'end': cue_start + last}
+                            for part, first, last in zip(parts, timing, timing[1:]))
+                utterances.append({'text': text, 'start': cue_start, 'end': position / rate})
             pause(scene['hold'])
-            timings.append({'kind': scene['kind'], 'start': start, 'end': position / rate, 'cues': cues})
+            segment = {'kind': scene['kind'], 'start': start, 'end': position / rate, 'cues': cues}
+            if utterances:
+                segment['utterances'] = utterances
+            timings.append(segment)
 
     natural = position / rate
     frames = min(production.MAX_DURATION * fps, max(production.MIN_DURATION * fps, math.ceil(natural * fps)))
@@ -148,7 +161,7 @@ def synthesize(scenes, output, tts):
             'Revise speech or holds for a 45–60s film at a natural speaking pace.'
         )
     for scene in timings:
-        for entry in (scene, *scene['cues']):
+        for entry in (scene, *scene['cues'], *scene.get('utterances', ())):
             entry['start'] /= tempo
             entry['end'] /= tempo
     timings[-1]['end'] = duration

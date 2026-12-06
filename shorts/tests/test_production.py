@@ -77,6 +77,25 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(voice.spoken, line['spoken'])
         self.assertEqual(timeline['scenes'][0]['cues'], [{'text': line['text'], 'start': 0, 'end': 1}])
 
+    def test_creative_caption_wrap_preserves_words_and_utterance_markers(self):
+        import numpy as np
+
+        class FakeVoice:
+            def get_voice_style(self, name):
+                return name
+
+            def synthesize(self, text, voice, **options):
+                return np.full(3*SAMPLE_RATE, .09), None
+
+        text = '같은 기사를 읽은 두 모델이 왜 18.83%라는 다른 답을 냈을까요?'
+        with TemporaryDirectory() as directory:
+            timeline = synthesize([{'kind': 'opening', 'hold': 45, 'speech': [{'text': text}]}],
+                                  Path(directory) / 'narration.wav', FakeVoice())
+        scene = timeline['scenes'][0]
+        self.assertTrue(all(len(cue['text']) <= 16 for cue in scene['cues']))
+        self.assertEqual(' '.join(cue['text'] for cue in scene['cues']), text)
+        self.assertEqual(scene['utterances'], [{'text': text, 'start': 0, 'end': 3}])
+
     def test_cue_boundary_prefers_measured_pause_inside_spoken_sentence(self):
         import numpy as np
 

@@ -65,7 +65,7 @@ def narration_sentences(scene):
     return result
 
 
-def caption_boundaries(utterance, audio, count):
+def caption_boundaries(utterance, audio, count, *, phrases=None):
     """Find pauses near spoken-clause boundaries, falling back to a proportional split."""
     import numpy as np
 
@@ -80,7 +80,8 @@ def caption_boundaries(utterance, audio, count):
     changes = np.flatnonzero(np.diff(np.r_[False, quiet, False]))
     pauses = [(first + last) / 200 for first, last in zip(changes[::2], changes[1::2])
               if last - first >= 8]
-    weights = [sum(char.isalnum() for char in clause) or 1 for clause in CLAUSE_BREAK.split(utterance)]
+    clauses = phrases if phrases is not None else CLAUSE_BREAK.split(utterance)
+    weights = [sum(char.isalnum() for char in clause) or 1 for clause in clauses]
     total = sum(weights)
     boundaries = [0.0]
     for index in range(1, count):

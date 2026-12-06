@@ -35,6 +35,7 @@ class SamplingTests(unittest.TestCase):
         scenes = [{'kind': f'beat-{index}', 'start': index*4, 'end': (index+1)*4, 'cues': []}
                   for index in range(12)]
         samples = _sample_frames({'creative': {}, 'scenes': scenes}, {'duration': 48, 'scenes': scenes}, 24)
+        self.assertEqual([entry['frame'] for entry in samples[:-1]], list(range(0, 48*24, 24)))
         self.assertEqual(samples[0]['scene_kind'], 'beat-0')
         self.assertEqual(samples[-1]['scene_kind'], 'beat-11')
         self.assertEqual(samples[-1]['frame'], 48*24-1)
@@ -46,6 +47,14 @@ class SamplingTests(unittest.TestCase):
         self.assertEqual([entry['phase'] for entry in samples], ['in', 'mid', 'out'] * 2)
         self.assertEqual(samples[1]['subtitle'], '평균 정밀도 비교')
         self.assertIsNone(samples[2]['subtitle'])
+
+    def test_creative_sampling_includes_short_captions_between_regular_frames(self):
+        scene = {'kind': 'continuous', 'start': 0, 'end': 48, 'cues': [
+            {'text': '시점이었죠.', 'start': 12.1, 'end': 12.8},
+        ]}
+        samples = _sample_frames({'creative': {}, 'scenes': [scene]}, {'duration': 48, 'scenes': [scene]}, 24)
+        self.assertTrue(any(12.1 <= item['seconds'] < 12.8 and item['subtitle'] == '시점이었죠.'
+                            for item in samples))
 
     def test_inconsistent_timeline_fails_before_review(self):
         with self.assertRaisesRegex(VisualQAError, 'timeline'):
