@@ -74,6 +74,21 @@ def planned_story_fixture():
     }
 
 
+def directed_story_fixture():
+    story = planned_story_fixture()
+    for scene in story['scenes']:
+        props = [{'id':'data', 'shape':'grid', 'label':'관측 데이터', 'tone':'accent',
+                  'from':[12, 27, 75, 31, 100], 'to':[12, 38, 75, 31, 100],
+                  'cue':1, 'metric':None, 'points':[]}]
+        for index, _ in enumerate(scene['metrics']):
+            props.append({'id':f'value-{index}', 'shape':'metric', 'label':'', 'tone':'accent',
+                          'from':[10, 15, 40, 12, 0], 'to':[10, 15, 40, 12, 100],
+                          'cue':1, 'metric':index, 'points':[]})
+        scene['direction'] = {'beat':'표 입력이 예측 모델로 이동합니다.', 'background':'background',
+                              'caption_y':80, 'transition':'cut', 'stock_focus_x':50, 'objects':props}
+    return story
+
+
 class ReadResearchTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -227,7 +242,7 @@ class StoryTests(unittest.TestCase):
             self.assertEqual(schema_path.parent, destination.parent)
             schema = json.loads(schema_path.read_text(encoding='utf-8'))
             self.assertNotIn('youtube_visibility', schema['properties'])
-            destination.write_text(json.dumps(planned_story_fixture(), ensure_ascii=False), encoding='utf-8')
+            destination.write_text(json.dumps(directed_story_fixture(), ensure_ascii=False), encoding='utf-8')
             event = {'type': 'item.completed', 'item': {'type': 'web_search', 'query': SOURCE}}
             return subprocess.CompletedProcess(command, 0, json.dumps(event), '')
 
@@ -236,7 +251,7 @@ class StoryTests(unittest.TestCase):
             os.environ, {'OPENAI_API_KEY': 'dummy', 'SHORTS_PIXABAY_API_KEY': 'dummy'}
         ):
             result = build_story(ITEM, Path(temporary), feedback='한국어 표현을 간결하게', previous=previous)
-        self.assertEqual(result, {**planned_story_fixture(), 'youtube_visibility': 'public'})
+        self.assertEqual(result, {**directed_story_fixture(), 'youtube_visibility': 'public'})
 
     @patch('shorts_agent.editorial._codex_prefix', return_value=['codex.exe'])
     @patch('shorts_agent.editorial.subprocess.run')
@@ -250,7 +265,7 @@ class StoryTests(unittest.TestCase):
     @patch('shorts_agent.editorial.subprocess.run')
     def test_a_different_primary_paper_is_rejected(self, run, _prefix):
         def complete(command, **_options):
-            story = planned_story_fixture()
+            story = directed_story_fixture()
             different = 'https://arxiv.org/abs/2609.01235'
             story['source_url'] = different
             for evidence in story['evidence']:

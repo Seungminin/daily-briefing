@@ -18,7 +18,7 @@ def sample(day, index):
         if not items or not 1 <= index <= len(items):
             raise RuntimeError('The requested date/index has no completed research item')
         item = items[index - 1]
-        folder = RUNTIME / 'sample' / f"{day}-{item['paper_id']}-research-v2"
+        folder = RUNTIME / 'sample' / f"{day}-{item['paper_id']}-art-direction"
         folder.mkdir(parents=True, exist_ok=True)
         story_file = folder / 'story.json'
         if story_file.is_file():
@@ -26,7 +26,13 @@ def sample(day, index):
         else:
             story = build_story(item, folder / 'editorial')
             atomic_json(story_file, story)
-        print(produce(story, folder))
+        video = produce(story, folder)
+        from .visual_qa import review_render
+        timeline = json.loads((folder / 'timing.json').read_text(encoding='utf-8'))
+        report = review_render(story, folder, video, timeline)
+        if not report['passed']:
+            raise RuntimeError('Sample failed visual review: ' + ' '.join(report['problems']))
+        print(video)
 
 
 def main():

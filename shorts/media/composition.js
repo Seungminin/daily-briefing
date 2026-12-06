@@ -1,5 +1,6 @@
 import { buildArchitecture } from './architecture.js';
 import { createPlannedVisuals } from './planned-visuals.js';
+import { createDirectedShots } from './directed-shots.js';
 
 const story = JSON.parse(document.getElementById('story-data').textContent);
 const root = document.getElementById('research');
@@ -25,8 +26,10 @@ const chapter = {
 };
 const canvas = document.getElementById('architecture');
 const nodeLabels = document.getElementById('node-labels');
-const architecture = buildArchitecture(canvas, nodeLabels);
-const planned = story.visual_plan ? createPlannedVisuals({ story, root, board, canvas, nodeLabels, architecture }) : null;
+const directed = story.scenes[0].direction ? createDirectedShots(story, root) : null;
+const architecture = directed ? null : buildArchitecture(canvas, nodeLabels);
+const planned = !directed && story.visual_plan
+  ? createPlannedVisuals({ story, root, board, canvas, nodeLabels, architecture }) : null;
 if (modern) {
   root.classList.add('research-visual-style');
   const titleStrip = document.getElementById('title-strip');
@@ -41,6 +44,7 @@ const fontText = [story.title, story.source, ...story.scenes.flatMap((scene) => 
   ...scene.cues.map((cue) => cue.text), chapter[scene.kind][0], scene.visual?.caption, scene.asset?.credit,
   ...(scene.visual?.nodes ?? []).flatMap((node) => [node.label, node.detail]),
   ...(scene.visual?.links ?? []).map((link) => link.label),
+  ...(scene.direction?.objects ?? []).map((prop) => prop.label),
 ])].join(' ');
 const fontsReady = document.fonts.load('700 30px "Noto Sans KR Variable"',
   `AI 연구 브리핑 원문 논문 결과 논문 한계 AI 해석 자료 화면 비교 축 범위 낮을수록 높을수록 ${fontText}`);
@@ -137,9 +141,9 @@ function draw(time) {
     heading.style.fontSize = title.length > 34 ? '60px' : title.length > 25 ? '67px' : '76px';
     if (planned) {
       planned.buildScene(scene);
-    } else if (modern) {
+    } else if (modern && !directed) {
       buildBoard(scene);
-    } else {
+    } else if (!directed) {
       summary.textContent = scene.caption;
       architecture.replace(scene.visual_nodes, accent, scene.kind);
     }
@@ -156,12 +160,14 @@ function draw(time) {
   const reveal = planned && root.dataset.sceneMotion === 'hold' ? 1 : Math.min(1, moment / 0.35);
   heading.style.transform = `translateY(${Math.round(15 * (1 - reveal) ** 3)}px)`;
   progress.style.transform = `scaleX(${Math.min(1, time / story.duration)})`;
-  if (planned) {
+  if (directed) {
+    directed.draw(time, scene);
+  } else if (planned) {
     planned.seek(time, scene, cueIndex);
   } else if (!modern || !canvas.hidden) {
     architecture.draw(moment, modern ? Math.max(0, cueIndex) : undefined);
   }
-  if (modern && !planned) {
+  if (modern && !planned && !directed) {
     const items = board.querySelectorAll('.reveal');
     items.forEach((item, index) => {
       const step = Math.min(scene.cues.length - 1, Math.floor(index * scene.cues.length / items.length));
@@ -177,5 +183,6 @@ window.addEventListener('hf-seek', (event) => {
   draw(event.detail.time);
   event.detail.waitUntil(fontsReady);
   if (planned) event.detail.waitUntil(planned.imageReady());
+  if (directed) event.detail.waitUntil(directed.imageReady());
 });
 draw(0);

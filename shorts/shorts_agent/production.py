@@ -344,7 +344,8 @@ def _prepare_composition(story: dict, timeline: dict, composition: Path) -> dict
     font_dir = modules / "@fontsource-variable" / "noto-sans-kr"
     shutil.copyfile(font_dir / "index.css", composition / "font.css")
     shutil.copytree(font_dir / "files", composition / "files", dirs_exist_ok=True)
-    for filename in ("composition.css", "composition.js", "architecture.js", "planned-visuals.js"):
+    for filename in ("composition.css", "composition.js", "architecture.js", "planned-visuals.js",
+                     "directed-shots.css", "directed-shots.js"):
         shutil.copyfile(MEDIA_DIR / filename, composition / filename)
     source = urlsplit(story["source_url"])
     source_label = f"{source.netloc}{source.path}" if source.netloc else story["source_url"]
@@ -401,8 +402,16 @@ def _visual_review(story, assets):
             "framing": visual.get("framing", "open"), "motion": visual.get("motion"),
             "source_ref": scene["source_ref"], "requested_stock": visual["stock"]["kind"],
             "stock_reason": visual["stock"]["reason"], "asset": assets.get(scene["kind"]),
+            "art_direction": scene.get("direction"),
         })
-    treatments = [(stage["visual"], stage["framing"], stage["motion"]) for stage in stages]
+    treatments = []
+    for stage in stages:
+        shot = stage["art_direction"]
+        if shot is None:
+            treatments.append((stage["visual"], stage["framing"], stage["motion"]))
+        else:
+            treatments.append((shot["background"], shot["caption_y"], shot["transition"],
+                               [(prop["shape"], prop["to"]) for prop in shot["objects"]]))
     design = json.dumps([plan["title_layout"], plan["palette"], treatments], sort_keys=True).encode("utf-8")
     signature = hashlib.sha256(design).hexdigest()
     from .intake import canonical_paper_key

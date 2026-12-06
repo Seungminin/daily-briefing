@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from hashlib import sha256
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -49,6 +50,43 @@ class ReviewPipelineTests(unittest.TestCase):
         self.assertEqual(self.queue.claim()['approved_visibility'], 'public')
         self.assertEqual(respond.call_args.kwargs['text'], '공개 업로드를 요청했습니다.')
 
+    def test_visual_rejection_is_revised_once_and_never_sent_to_slack(self):
+        direction = {'scenes':[{'direction':{}}]}
+        self.queue.add([ITEM])
+        rejected = {'passed':False, 'problems':['장면 2에서 자막이 데이터를 가립니다']}
+        with patch('shorts_agent.editorial.build_story', return_value=direction) as build, \
+             patch('shorts_agent.production.produce') as render, \
+             patch('shorts_agent.visual_qa.review_render', return_value=rejected) as inspect:
+            def produce(_story, folder):
+                (folder / 'timing.json').write_text('{}', encoding='utf-8')
+                video = folder / 'video.mp4'
+                video.write_bytes(b'preview')
+                return video
+            render.side_effect = produce
+            worker = Worker(self.queue, self.review, self.root)
+            self.assertTrue(worker.run_one(('queued', 'ready')))
+            self.assertFalse(worker.run_one(('queued', 'ready')))
+            self.assertEqual(inspect.call_count, 2)
+            self.assertIn(rejected['problems'][0], build.call_args.kwargs['feedback'])
+            self.mock_app.client.files_upload_v2.assert_not_called()
+
+    def test_visual_pass_must_refer_to_the_current_video_bytes(self):
+        self.queue.add([ITEM])
+        with patch('shorts_agent.editorial.build_story', return_value={'scenes':[{'direction':{}}]}), \
+             patch('shorts_agent.production.produce') as render, \
+             patch('shorts_agent.visual_qa.review_render') as inspect:
+            def produce(_story, folder):
+                (folder / 'timing.json').write_text('{}', encoding='utf-8')
+                video = folder / 'video.mp4'
+                video.write_bytes(b'new preview')
+                return video
+            render.side_effect = produce
+            inspect.return_value = {'passed':True, 'problems':[], 'video_sha256':sha256(b'old preview').hexdigest()}
+            worker = Worker(self.queue, self.review, self.root)
+            self.assertTrue(worker.run_one(('queued', 'ready')))
+            self.assertFalse(worker.run_one(('queued', 'ready')))
+            self.mock_app.client.files_upload_v2.assert_not_called()
+
     def test_morning_intake_and_approval_route_latest_version(self):
         book = self.root / 'research.xlsx'
         daily = self.root / 'research_json' / '2026-12-04.json'
@@ -56,9 +94,13 @@ class ReviewPipelineTests(unittest.TestCase):
         self.assertFalse(scan(self.queue, self.review, book, morning))
         daily.parent.mkdir()
         daily.write_text('''{"briefing_date":"2026-12-04","research":[
-            {"title":"Research paper","source_url":"https://example.org/paper"}]}''', encoding='utf-8')
+            {"title":"Research paper","source_url":"https://example.org/paper"},
+            {"title":"Second paper","source_url":"https://example.org/second"},
+            {"title":"Third paper","source_url":"https://example.org/third"}]}''', encoding='utf-8')
         self.assertTrue(scan(self.queue, self.review, book, morning))
         self.assertFalse(scan(self.queue, self.review, book, morning))
+        with self.queue.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM jobs').fetchone()[0], 1)
         video_id = self.queue_id()
 
         api = self.mock_app.client

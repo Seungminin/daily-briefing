@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import time
 from contextlib import closing
 from pathlib import Path
@@ -23,6 +24,8 @@ _CACHE_SECONDS = 24 * 60 * 60
 _MAX_QUERIES = 3
 _MAX_ASSETS = 2
 _MAX_MEDIA_ATTEMPTS = 4
+_CHECK_SIZE = 144
+_PGM_HEADER = re.compile(rb"P5\s+(\d+)\s+(\d+)\s+255\r?\n")
 _PER_PAGE = 8
 _LIMITS = {"image": 8 * 1024 * 1024, "video": 20 * 1024 * 1024}
 _MEDIA = {
@@ -83,7 +86,10 @@ def _plan(scene):
     useful = set(_tokens(query)) - _GENERIC
     if not useful or not all(required) or not any(set(term) - _GENERIC for term in required):
         return None
-    return kind, query, required, useful
+    direction = scene.get("direction")
+    focus = direction.get("stock_focus_x") if isinstance(direction, dict) else None
+    crop_x = focus / 100 if type(focus) in (int, float) and 0 <= focus <= 100 else 0.5
+    return kind, query, required, useful, crop_x
 
 
 def _matches(tags, required, useful):
@@ -202,16 +208,85 @@ def _materialize(cache, identity, kind, hit):
     return target
 
 
-def _resolve(db, scenes, composition, cache, key, owner):
+def _decode_preview(ffmpeg, media, env, seek):
+    timestamp = ["-ss", f"{seek:.3f}"] if seek else []
+    command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-cpucount", "1",
+               "-max_alloc", str(64 * 1024 * 1024), "-filter_threads", "1", "-threads", "1",
+               "-protocol_whitelist", "file,pipe", *timestamp, "-i", str(media.resolve()),
+               "-map", "0:V:0", "-an", "-sn", "-dn", "-frames:v", "1",
+               "-vf", f"scale={_CHECK_SIZE}:{_CHECK_SIZE}:force_original_aspect_ratio=decrease,format=gray",
+               "-threads", "1", "-c:v", "pgm", "-f", "image2pipe", "pipe:1"]
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=5, check=True, env=env,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    header = _PGM_HEADER.match(result.stdout)
+    if not header:
+        return None
+    width, height = map(int, header.groups())
+    pixels = result.stdout[header.end():]
+    if min(width, height) < 8 or max(width, height) > _CHECK_SIZE or len(pixels) != width * height:
+        return None
+    return width, height, pixels
+
+
+def _edge_detail(pixels, width, height):
+    horizontal = sum(abs(pixels[index] - pixels[index - 1])
+                     for y in range(height) for index in range(y * width + 1, (y + 1) * width))
+    vertical = sum(abs(pixels[index] - pixels[index - width]) for index in range(width, len(pixels)))
+    return (horizontal + vertical) / ((width - 1) * height + (height - 1) * width)
+
+
+def _frame_score(frame, crop_x):
+    if frame is None:
+        return None
+    width, height, pixels = frame
+    crop_width, crop_height = min(width, round(height * 9 / 16)), min(height, round(width * 16 / 9))
+    if min(crop_width, crop_height) < 8:
+        return None
+    x, y = round((width - crop_width) * crop_x), (height - crop_height) // 2
+    crop = b"".join(pixels[row * width + x:row * width + x + crop_width]
+                    for row in range(y, y + crop_height))
+    ranked = sorted(crop)
+    count = len(ranked)
+    contrast = ranked[count * 9 // 10] - ranked[count // 10]
+    average = sum(crop) / count
+    midtones = sum(15 < value < 240 for value in crop) / count
+    detail = _edge_detail(crop, crop_width, crop_height)
+    if contrast < 18 or midtones < 0.07 or detail < 1:
+        return None
+
+    coverage = count / len(pixels)
+    kept_detail = min(1, detail / max(1, _edge_detail(pixels, width, height)))
+    exposure = 1 - abs(average - 127.5) / 127.5
+    return (coverage + 0.45 * min(1, contrast / 100) + 0.3 * exposure
+            + 0.45 * min(1, detail / 14) + 0.35 * kept_detail)
+
+
+def _visual_score(ffmpeg, media, env, hit, crop_x):
+    if "duration" in hit:
+        duration = hit["duration"]
+        timestamps = (0.2, min(0.95, duration * 0.40), min(1.9, duration * 0.75))
+    else:
+        timestamps = (0,)
+    scores = [_frame_score(_decode_preview(ffmpeg, media, env, timestamp), crop_x) for timestamp in timestamps]
+    usable = [score for score in scores if score is not None]
+    if len(usable) < len(timestamps) // 2 + 1:
+        return None
+    return sum(usable) / len(timestamps)
+
+
+def _resolve(db, plans, composition, cache, key, owner, ffmpeg, env):
     assets, searches, selected = {}, {}, set()
     attempts = 0
-    for scene in scenes:
+    for index, (slot, plan) in enumerate(plans):
         if len(assets) >= _MAX_ASSETS or attempts >= _MAX_MEDIA_ATTEMPTS:
             break
-        slot, plan = scene.get("kind"), _plan(scene)
-        if not isinstance(slot, str) or slot in assets or plan is None:
+        if slot in assets:
             continue
-        kind, query, required, useful = plan
+        kind, query, required, useful, crop_x = plan
         search = kind, query
         if search not in searches:
             if len(searches) >= _MAX_QUERIES:
@@ -220,7 +295,13 @@ def _resolve(db, scenes, composition, cache, key, owner):
                 searches[search] = _search(db, kind, query, key)
             except (OSError, ValueError):
                 searches[search] = []
+        available = _MAX_MEDIA_ATTEMPTS - attempts
+        if len(assets) + 1 < _MAX_ASSETS and any(other != slot for other, _ in plans[index + 1:]):
+            available = min(2, available)
+        reviewed = []
         for hit in searches[search]:
+            if available <= 0:
+                break
             identity = f"{kind}-{hit['id']}"
             if (identity in selected or not _matches(hit["tags"], required, useful)):
                 continue
@@ -228,41 +309,58 @@ def _resolve(db, scenes, composition, cache, key, owner):
             if row is not None and row != (owner, slot):
                 continue
             attempts += 1
+            available -= 1
             try:
                 media = _materialize(cache, identity, kind, hit)
+                score = _visual_score(ffmpeg, media, env, hit, crop_x)
+                if score is not None:
+                    reviewed.append((row is not None, score, identity, hit, media))
+            except (OSError, ValueError):
+                continue
+
+        for _, score, identity, hit, media in sorted(reviewed, key=lambda option: option[:2], reverse=True):
+            try:
                 with db:
                     db.execute("INSERT OR IGNORE INTO used VALUES (?, ?, ?)", (identity, owner, slot))
                     reservation = db.execute("SELECT owner, slot FROM used WHERE asset = ?", (identity,)).fetchone()
-                if reservation == (owner, slot):
+                    if reservation != (owner, slot):
+                        continue
                     output = composition / "stock" / media.name
                     output.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(media, output)
-                    fields = ("id", "credit", "page_url", "duration")
-                    assets[slot] = {"path": output.relative_to(composition).as_posix(), "kind": kind,
-                                    **{field: hit[field] for field in fields if field in hit}}
-                    selected.add(identity)
-                    break
-            except (OSError, ValueError):
-                pass
-            if attempts >= _MAX_MEDIA_ATTEMPTS:
+                fields = ("id", "credit", "page_url", "duration")
+                assets[slot] = {"path": output.relative_to(composition).as_posix(), "kind": kind,
+                                "visual_score": round(score, 3),
+                                **{field: hit[field] for field in fields if field in hit}}
+                selected.add(identity)
                 break
+            except (OSError, ValueError):
+                continue
     return assets
 
 
 def resolve_stock(scenes, composition, cache, *, key, paper_id=None):
     """Return local, credited assets keyed by scene kind, with a portable relative path."""
-    if not isinstance(key, str) or not key.strip() or not any(_plan(scene) for scene in scenes):
+    if not isinstance(key, str) or not key.strip():
         return {}
+    plans = [(scene["kind"], plan) for scene in scenes
+             if isinstance(scene.get("kind"), str) and (plan := _plan(scene)) is not None]
+    if not plans:
+        return {}
+    from .production import MediaError, _media_binary, _media_environment
+
     composition, cache = Path(composition), Path(cache)
     owner = "paper:" + paper_id if paper_id else "composition:" + str(composition.resolve())
     owner = hashlib.sha256(owner.encode()).hexdigest()
     try:
+        ffmpeg = _media_binary("ffmpeg")
         cache.mkdir(parents=True, exist_ok=True)
+        env = _media_environment(cache.resolve())
         with closing(sqlite3.connect(cache / "catalog.sqlite3", timeout=5)) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS queries (lookup TEXT PRIMARY KEY, fetched REAL, hits TEXT);
                 CREATE TABLE IF NOT EXISTS used (asset TEXT PRIMARY KEY, owner TEXT, slot TEXT);
             """)
-            return _resolve(db, scenes, composition, cache, key.strip(), owner)
-    except (OSError, sqlite3.Error):
+            return _resolve(db, plans, composition, cache, key.strip(), owner, ffmpeg, env)
+    except (MediaError, OSError, sqlite3.Error):
         return {}

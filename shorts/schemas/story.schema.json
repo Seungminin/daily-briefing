@@ -102,7 +102,8 @@
           "type": "string"
         },
         "published_date": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
         },
         "findings": {
           "type": "array",
@@ -156,6 +157,7 @@
         "required": [
           "kind",
           "visual",
+          "direction",
           "heading",
           "narration",
           "subtitles",
@@ -232,6 +234,39 @@
                   "query": {"type": "string"},
                   "terms": {"type": "array", "items": {"type": "string"}},
                   "reason": {"type": "string"}
+                }
+              }
+            }
+          },
+          "direction": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["beat", "background", "caption_y", "transition", "stock_focus_x", "objects"],
+            "properties": {
+              "beat": {"type": "string", "description": "Concrete example, what changes on screen, and what the viewer learns."},
+              "background": {"type": "string", "enum": ["background", "surface", "accent", "secondary"]},
+              "caption_y": {"type": "number", "minimum": 10, "maximum": 86},
+              "transition": {"type": "string", "enum": ["cut", "carry"]},
+              "stock_focus_x": {"type": "number", "minimum": 0, "maximum": 100},
+              "objects": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 9,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "shape", "label", "tone", "from", "to", "cue", "metric", "points"],
+                  "properties": {
+                    "id": {"type": "string", "description": "Reuse only for the same object across consecutive shots."},
+                    "shape": {"type": "string", "enum": ["type", "label", "disc", "paper", "grid", "arrow", "arrow-down", "rule", "cube", "stack", "metric", "bar", "trace"]},
+                    "label": {"type": "string", "maxLength": 25},
+                    "tone": {"type": "string", "enum": ["ink", "accent", "secondary", "surface"]},
+                    "from": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 100}, "minItems": 5, "maxItems": 5, "description": "[left, top, width, height, opacity], all percent"},
+                    "to": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 100}, "minItems": 5, "maxItems": 5, "description": "[left, top, width, height, opacity], all percent"},
+                    "cue": {"type": "integer", "minimum": 0},
+                    "metric": {"type": ["integer", "null"], "minimum": 0, "description": "Index in scene.metrics for a metric or bar object. Otherwise null."},
+                    "points": {"type": "array", "maxItems": 18, "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "minimum": 0, "maximum": 100}}, "description": "For trace only: control points [x, y] as percentages within the object, in order. Empty for other shapes."}
+                  }
                 }
               }
             }

@@ -114,10 +114,10 @@ def scan(queue, review, workbook, current):
     key = day.isoformat()
     if current.time() < BRIEFING_START or queue.added_day(key):
         return False
-    items = read_daily_snapshot(workbook, day)
+    items = read_daily_snapshot(workbook, day, first_only=True)
     if items:
         queue.add(items, day=key)
-        LOG.info('Drive %s ready, %s research items', key, len(items))
+        LOG.info('Drive %s ready, first research item selected', key)
         return True
     if items is None and current.time() < RESEARCH_DEADLINE:
         return False
@@ -146,6 +146,7 @@ class Worker:
             if job['state'] == 'rendering':
                 from .editorial import build_story
                 from .production import NarrationTimingError, produce
+                from .visual_qa import review_render
                 directory.mkdir(parents=True, exist_ok=True)
                 if story_path.is_file():
                     story = json.loads(story_path.read_text(encoding='utf-8'))
@@ -157,15 +158,35 @@ class Worker:
                     story = build_story(job['item'], directory / 'editorial',
                                         feedback=job['feedback'], previous=previous)
                     atomic_json(story_path, story)
-                try:
-                    output = produce(story, directory)
-                except NarrationTimingError as exc:
-                    instructions = ("Adjust only the length of the spoken Korean and its synchronized subtitles "
-                                    f"to fit the measured timing. Preserve the verified numbers and scene facts. {exc}")
+                audio_retry = False
+                visual_retry = False
+                while True:
+                    try:
+                        output = produce(story, directory)
+                    except NarrationTimingError as exc:
+                        if audio_retry:
+                            raise
+                        audio_retry = True
+                        instructions = ("Adjust only the length of the spoken Korean and its synchronized subtitles "
+                                        f"to fit the measured timing. Preserve the art direction and verified facts. {exc}")
+                    else:
+                        if not story.get('scenes') or 'direction' not in story['scenes'][0]:
+                            break
+                        timeline = json.loads((directory / 'timing.json').read_text(encoding='utf-8'))
+                        report = review_render(story, directory, output, timeline)
+                        if report['passed']:
+                            if report['video_sha256'] != digest(output):
+                                raise RuntimeError('Video changed after visual review')
+                            break
+                        problems = '; '.join(report['problems'])
+                        if visual_retry:
+                            raise RuntimeError(f'Visual review rejected the revised render: {problems}')
+                        visual_retry = True
+                        instructions = ("Fix these issues found in the rendered video. Preserve verified paper claims "
+                                        f"and keep subtitle and motion timing aligned. Review findings: {problems}")
                     feedback = "\n".join(filter(None, [job['feedback'], instructions]))
                     story = build_story(job['item'], directory / 'editorial', feedback=feedback, previous=story)
                     atomic_json(story_path, story)
-                    output = produce(story, directory)
                 if output.resolve() != path.resolve():
                     raise RuntimeError('Unexpected video output path')
                 self.queue.rendered(job, digest(path))

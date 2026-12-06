@@ -23,6 +23,7 @@ VISUAL_CHOICES = {
     'framing': ('open', 'panel', 'full_bleed'),
     'motion': ('reveal', 'focus', 'trace', 'hold'),
 }
+ART_SHAPES = ('type', 'label', 'disc', 'paper', 'grid', 'arrow', 'arrow-down', 'rule', 'cube', 'stack', 'metric', 'bar', 'trace')
 EVIDENCE_NUMBER = re.compile(r'(?<![0-9.])[-+−]?(?:[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?|\.[0-9]+)')
 HANGUL = re.compile(r'[가-힣]')
 CODEX_ENV = {
@@ -234,6 +235,71 @@ def _research_scene_roles(scenes, planned):
     return kinds
 
 
+def _validate_art_direction(scenes, *, required):
+    if not required and not any('direction' in scene for scene in scenes):
+        return
+    prior = {}
+    for scene in scenes:
+        direction = scene.get('direction')
+        _require_fields(direction, 'beat background caption_y transition stock_focus_x objects', 'art direction')
+        _text(direction['beat'], 'visual beat')
+        if (direction['background'] not in ('background', 'surface', 'accent', 'secondary')
+                or direction['transition'] not in ('cut', 'carry')):
+            raise ValueError('Choose a supported art background and transition')
+        for name, minimum, maximum in [('caption_y', 10, 86), ('stock_focus_x', 0, 100)]:
+            value = direction[name]
+            if type(value) not in (int, float) or not minimum <= value <= maximum:
+                raise ValueError(f'Invalid art direction {name}')
+        objects = direction['objects']
+        if not isinstance(objects, list) or not 1 <= len(objects) <= 9:
+            raise ValueError('Each shot needs one to nine visible objects')
+        current, metrics, bar_axes = {}, set(), set()
+        for prop in objects:
+            _require_fields(prop, 'id shape label tone from to cue metric points', 'animated object')
+            key, shape, label = prop['id'], prop['shape'], prop['label']
+            if (not isinstance(key, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,31}', key)
+                    or key in current or shape not in ART_SHAPES
+                    or not isinstance(label, str) or len(label) > 25 or '\n' in label
+                    or prop['tone'] not in ('ink', 'accent', 'secondary', 'surface')
+                    or type(prop['cue']) is not int or not 0 <= prop['cue'] < len(scene['subtitles'])):
+                raise ValueError('Invalid animated object identity, shape, label, tone or cue')
+            if shape in ('type', 'label') and not label.strip():
+                raise ValueError('Text objects require a visible label')
+            current[key] = shape
+            for pose in (prop['from'], prop['to']):
+                if (not isinstance(pose, list) or len(pose) != 5
+                        or any(type(number) not in (int, float) or not 0 <= number <= 100 for number in pose)
+                        or pose[2] < 0.25 or pose[3] < 0.25
+                        or pose[0] + pose[2] > 100 or pose[1] + pose[3] > 100):
+                    raise ValueError('Object poses must be [left, top, width, height, opacity] inside the frame')
+            if prop['to'][-1] <= 0:
+                raise ValueError('Each animated object must end visibly')
+            points = prop['points']
+            if (not isinstance(points, list) or (not 2 <= len(points) <= 18 if shape == 'trace' else bool(points))
+                    or any(not isinstance(point, list) or len(point) != 2
+                           or any(type(coord) not in (int, float) or not 0 <= coord <= 100 for coord in point)
+                           for point in points)):
+                raise ValueError('Trace points must be [x, y] pairs inside the object')
+            index = prop['metric']
+            if shape in ('metric', 'bar'):
+                if type(index) is not int or not 0 <= index < len(scene['metrics']):
+                    raise ValueError('Data objects must reference an existing scene metric')
+                if shape == 'bar' and scene['metrics'][index]['value'] < 0:
+                    raise ValueError('Negative values require a numeric metric object')
+                if shape == 'bar':
+                    bar_axes.add((scene['metrics'][index]['unit'], prop['to'][0], prop['to'][2]))
+                metrics.add(index)
+            elif index is not None:
+                raise ValueError('Only metrics and bars can reference a numeric metric')
+        if metrics != set(range(len(scene['metrics']))):
+            raise ValueError('Display every reported scene metric in a metric or bar object')
+        if len(bar_axes) > 1:
+            raise ValueError('Comparative bars must use the same unit, zero, and width')
+        if direction['transition'] == 'carry' and not any(prior.get(key) == shape for key, shape in current.items()):
+            raise ValueError('A carry transition must preserve an object and its shape from the prior shot')
+        prior = current
+
+
 def _validate_research_story(story, require_choices):
     from .github_queue import QueueError
     from .production import narration_sentences
@@ -271,7 +337,9 @@ def _validate_research_story(story, require_choices):
     scenes = story['scenes']
     for scene, kind in zip(scenes, _research_scene_roles(scenes, planned)):
         fields = 'kind heading narration subtitles source_ref visual_nodes metrics'
-        _require_fields(scene, fields + (' visual' if planned else ''), 'research scene')
+        fields += ' visual' if planned else ''
+        fields += ' direction' if planned and 'direction' in scene else ''
+        _require_fields(scene, fields, 'research scene')
         if scene['kind'] != kind:
             raise ValueError(f'Expected {kind} scene')
         _text(scene['heading'], f'{kind} heading')
@@ -296,6 +364,8 @@ def _validate_research_story(story, require_choices):
                 raise ValueError(f'{kind} requires primary-paper evidence')
         if planned:
             _validate_scene_visual(scene, claims.get(scene['source_ref']), require_choices)
+    if planned:
+        _validate_art_direction(scenes, required=False)
     total = sum(char.isalnum() for scene in scenes for char in scene['narration'])
     if not 280 <= total <= 330:
         raise ValueError(f'Research narration has {total} spoken characters. Expected 280–330 before the source card.')
@@ -367,14 +437,23 @@ def _recent_visual_plans(item, videos=None):
         except (OSError, ValueError, KeyError, TypeError):
             continue
         seen.add(paper)
-        recent.append(dict(plan, concept=plan['concept'][:240], scene_modes=modes))
+        shots = []
+        for scene in report['scenes']:
+            art = scene.get('art_direction')
+            if isinstance(art, dict) and isinstance(art.get('objects'), list):
+                shots.append({
+                    'role': scene.get('kind'), 'background': art.get('background'), 'caption_y': art.get('caption_y'),
+                    'objects': [(prop.get('shape'), prop.get('to')) for prop in art['objects']
+                                if isinstance(prop, dict)],
+                })
+        recent.append(dict(plan, concept=plan['concept'][:240], scene_modes=modes, shots=shots))
         if len(recent) == 3:
             break
     return recent
 
 
 def _prompt(item, feedback, previous):
-    skills = ['research-shorts-visuals']
+    skills = ['shorts-art-direction', 'research-shorts-visuals']
     if feedback is not None:
         skills.append('shorts-revision')
     guidance = []
@@ -416,7 +495,7 @@ def _prompt(item, feedback, previous):
         'same values and unit in the visible diagram labels. Narration, subtitles, visual annotations, and '
         'metrics must describe the same '
         'finding and direction. Mirror the visual node labels into visual_nodes for compatibility. '
-        'The renderer adds evidence badges and the final source card. '
+        'The renderer labels AI application hypotheses and adds a final source card. '
         'Use exactly three or four verified finding lines, each with a source_ref, and one '
         'source-backed limitation. The second description line is a one-sentence Korean summary of the actual '
         'result. Use up to two paper-specific hashtags: a model name if featured and a research topic. '
@@ -424,6 +503,7 @@ def _prompt(item, feedback, previous):
         'and keep the application scene clearly hypothetical. For fields absent in the paper, '
         'report the absence directly rather than guessing. The youtube.summary field contains only the single '
         'sentence stating the main result: no line break, opener, links, hashtags, paper credit, or disclosures. '
+        'Use only YYYY-MM-DD for youtube.published_date. Put any qualifier about publication in evidence. '
         'The publisher builds those sections separately from the other fields and adds the two disclosure lines.',
         f'Input JSON\n{data}',
     ])
@@ -496,6 +576,7 @@ def _build_story(item, directory, feedback, previous):
             if isinstance(story, dict) and 'youtube_visibility' in story:
                 raise ValueError('YouTube visibility is assigned by the application')
             validate_story(story, require_visual_plan=True)
+            _validate_art_direction(story['scenes'], required=True)
         except ValueError as exc:
             if isinstance(story, dict) and story.get('title_lines') and story.get('evidence') and story.get('scenes'):
                 raise StoryFormatError(str(exc), story) from exc

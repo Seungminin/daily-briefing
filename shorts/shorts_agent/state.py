@@ -62,6 +62,8 @@ class Queue:
     def add(self, items, day=None):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            if day is not None and not db.execute('INSERT OR IGNORE INTO days VALUES (?)', (day,)).rowcount:
+                return
             for item in items:
                 key = item['paper_id']
                 if not re.fullmatch('[a-f0-9]{24}', key):
@@ -79,8 +81,6 @@ class Queue:
                     key = match['video_id']
                 db.executemany('INSERT OR IGNORE INTO paper_aliases VALUES (?, ?)',
                                [(alias, key) for alias in aliases])
-            if day is not None:
-                db.execute('INSERT OR IGNORE INTO days VALUES (?)', (day,))
 
     def claim(self, eligible=tuple(WORK)):
         with self.connect() as db:

@@ -131,12 +131,13 @@ def _records(raw, day):
     return list(records.values())
 
 
-def _snapshot(path, day):
+def _snapshot(path, day, first_only=False):
     try:
         document = json.loads(path.read_text(encoding='utf-8-sig'))
         if (isinstance(document, dict) and document.get('briefing_date') == day.isoformat()
                 and isinstance(document.get('research'), list)):
-            return _records(document['research'], day)
+            research = document['research']
+            return _records(research[:1] if first_only else research, day)
     except (OSError, ValueError):
         pass
     return None
@@ -189,10 +190,10 @@ def _workbook(path, day):
     return None
 
 
-def read_daily_snapshot(workbook: Path, day: date) -> list[dict] | None:
+def read_daily_snapshot(workbook: Path, day: date, *, first_only=False) -> list[dict] | None:
     """Read only the dated JSON published after the Excel save."""
     snapshot = workbook.parent / 'research_json' / f'{day.isoformat()}.json'
-    return _snapshot(snapshot, day)
+    return _snapshot(snapshot, day, first_only)
 
 
 def read_research(workbook: Path, day: date) -> list[dict] | None:

@@ -1,6 +1,6 @@
 # AI Research Shorts
 
-Windows에서 Drive의 연구 결과를 읽어 논문별 세로 영상을 만들고 `#daily-shorts`에서 검수받는 서비스다. Python과 Node 의존성, 작업 스케줄러, SQLite와 미디어 캐시는 모두 Shorts 전용이다. 오전 8시 30분 KST부터 Excel 저장 후 생성되는 `research_json/YYYY-MM-DD.json`을 매분 확인한다. 당일 JSON을 읽으면 최대 3건을 제작에 올린다. 오전 9시까지 파일을 읽지 못하거나 당일 연구 목록이 비어 있으면 `#daily-shorts`에 하루 한 번 알린다. 서비스가 오전 9시 이후 시작되고 당일 결과가 아직 처리되지 않았다면 시작할 때 한 번 확인한다. Codex는 제작과 수정 요청 때 호출하며 논문 ID는 날짜를 넘겨 중복 제거한다.
+Windows에서 Drive의 연구 결과를 읽어 논문별 세로 영상을 만들고 `#daily-shorts`에서 검수받는 서비스다. Python과 Node 의존성, 작업 스케줄러, SQLite와 미디어 캐시는 모두 Shorts 전용이다. 오전 8시 30분 KST부터 Excel 저장 후 생성되는 `research_json/YYYY-MM-DD.json`을 매분 확인한다. 당일 JSON의 첫 번째 논문 한 편만 제작한다. 첫 논문이 중복이면 그날 제작을 건너뛴다. 오전 9시까지 파일을 읽지 못하거나 당일 연구 목록이 비어 있으면 `#daily-shorts`에 하루 한 번 알린다. 서비스가 오전 9시 이후 시작되고 당일 결과가 아직 처리되지 않았다면 시작할 때 한 번 확인한다. Codex는 기획, 실렌더 검수 및 수정에만 호출하며 논문 ID는 날짜를 넘겨 중복 제거한다.
 
 ## Windows 설치와 샘플
 
@@ -25,9 +25,9 @@ Set-Location shorts
 
 `sample`은 검증된 연구 항목을 `runtime/sample`에 저장한다. 새 대본은 [대본](skills/research-shorts-script/SKILL.md), [음성·자막](skills/research-shorts-voice-sync/SKILL.md), [장면](skills/research-shorts-visuals/SKILL.md), [검수](skills/research-shorts-render-qa/SKILL.md) 지침을 사용한다. 문장별 Supertonic M1 음성에서 절 사이의 쉼을 찾아 자막 시각을 정한다. 논문의 흐름에 따라 6~8개 장면을 구성하고 출처 카드를 덧붙인다. 성능 그래프, 데이터 구성, Three.js 구조도를 HyperFrames에서 CPU 기반으로 렌더링한다. 실제 MP4의 1080×1920, H.264/AAC, 45–60초 및 음량을 검사한 뒤 검수 대상으로 등록한다. 음성 합성과 렌더러는 각각 단일 작업자로 실행하며 서비스는 Windows에서 낮은 우선순위를 사용한다. [렌더러 설치](media/setup.ps1)
 
-새 스토리보드는 논문에서 시각적으로 설명할 대상을 먼저 고른 뒤 제목 구성, 색상, 장면 순서와 동작을 정한다. 그림은 기본적으로 화면에 열린 형태로 배치하며, 장면에 필요한 경우에만 패널이나 전체 화면을 고른다. 공간 관계가 중요한 방법은 Three.js, 시간 경계나 수치 비교는 HyperFrames의 2D 화면을 활용한다. 장면별 근거와 실제로 사용한 소재는 영상 폴더의 `visual-review.json`에 남는다.
+[아트 디렉션](skills/shorts-art-direction/SKILL.md)은 논문의 구체적인 입력 사례를 골라 논문의 핵심 원리에 따라 움직이고 달라지는 모습을 설계한다. 각 장면의 배치, 배경, 자막 높이, 움직임과 전환을 개별적으로 정한다. 깊이와 층이 의미 있는 경우 Three.js를 쓰고 시간 경계와 수치 비교에는 HyperFrames의 SVG와 2D 모션을 활용한다. `visual-review.json`에는 장면별 근거와 소재가 기록된다. 독립 검수는 실제 MP4의 장면 첫·중간·마지막 프레임을 내레이션과 대조하고, 판정과 영상 해시를 `visual-qa.json`에 기록한다. 시각 검수에서 받은 수정 사항은 한 번 반영해 다시 렌더한다.
 
-실사 이미지나 영상은 장면을 직접 설명하는 경우에만 검색한다. Pixabay API를 쓰려면 Shorts의 `.env`에 `SHORTS_PIXABAY_API_KEY`를 설정한다. 검색 결과는 24시간 캐시하며, 태그가 선정 근거에 맞는 소재만 로컬에 내려받는다. 화면에 출처를 표시하고 다른 논문에 같은 소재를 쓰지 않는다. 장면에 맞는 소재가 없으면 원문에 근거한 도표나 도식으로 렌더링한다. [Pixabay API](https://pixabay.com/api/docs/) · [Pixabay 라이선스](https://pixabay.com/service/license-summary/)
+실사 이미지나 영상은 장면을 직접 설명하는 경우에 검색한다. Pixabay API를 쓰려면 Shorts의 `.env`에 `SHORTS_PIXABAY_API_KEY`를 설정한다. 검색 결과는 24시간 캐시한다. 태그로 관련 후보를 고른 뒤 실제 이미지와 영상 프레임을 읽고, 계획한 세로 크롭의 해상도, 노출, 대비와 디테일을 비교한다. 화면에 출처를 표시하고 다른 논문에 같은 소재를 쓰지 않는다. 적합한 소재가 없으면 원문에 근거한 시각화를 사용한다. [Pixabay API](https://pixabay.com/api/docs/) · [Pixabay 라이선스](https://pixabay.com/service/license-summary/)
 
 ## Slack 앱과 승인자 등록
 
