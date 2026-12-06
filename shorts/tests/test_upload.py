@@ -71,6 +71,14 @@ class UploadTests(unittest.TestCase):
         self.assertIn("한계: 두 신용 데이터에 한정", lines)
         self.assertIn("원문: https://example.org/paper", lines)
         self.assertEqual(payload["status"], {"privacyStatus": "private", "containsSyntheticMedia": True})
+        manifest["youtube"]["media_sources"] = [{
+            "credit": "Pixabay / contributor", "url": "https://pixabay.com/videos/id-191304/",
+            "license_url": "https://pixabay.com/service/terms/", "kind": "video",
+        }]
+        description = upload_metadata(manifest)["snippet"]["description"]
+        self.assertIn("영상 소재 출처", description)
+        self.assertIn("Pixabay / contributor · https://pixabay.com/videos/id-191304/", description)
+        self.assertIn("https://pixabay.com/service/terms/", description)
         manifest["youtube"]["summary"] += "\n별도의 고지입니다."
         with self.assertRaisesRegex(QueueError, "one sentence"):
             upload_metadata(manifest)

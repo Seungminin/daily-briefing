@@ -23,11 +23,11 @@ Set-Location shorts
 .\.venv\Scripts\python.exe -B -m shorts_agent sample --day 2026-12-04 --index 1
 ```
 
-`sample`은 검증된 연구 항목을 `runtime/sample`에 저장한다. 새 대본은 [대본](skills/research-shorts-script/SKILL.md), [음성·자막](skills/research-shorts-voice-sync/SKILL.md), [장면](skills/research-shorts-visuals/SKILL.md), [검수](skills/research-shorts-render-qa/SKILL.md) 지침을 사용한다. 문장별 Supertonic M1 음성에서 절 사이의 쉼을 찾아 자막 시각을 정한다. 논문의 흐름에 따라 6~8개 장면을 구성하고 출처 카드를 덧붙인다. 성능 그래프, 데이터 구성, Three.js 구조도를 HyperFrames에서 CPU 기반으로 렌더링한다. 실제 MP4의 1080×1920, H.264/AAC, 45–60초 및 음량을 검사한 뒤 검수 대상으로 등록한다. 음성 합성과 렌더러는 각각 단일 작업자로 실행하며 서비스는 Windows에서 낮은 우선순위를 사용한다. [렌더러 설치](media/setup.ps1)
+`sample`은 검증된 연구 항목과 제작 결과를 `runtime/sample`에 저장한다. [원문 검증](skills/paper-to-shorts/SKILL.md)에서 방법·결과·한계를 원문의 절, 표, 그림에 연결한다. [Creative Director](skills/creative-director/SKILL.md)는 논문마다 스토리와 HTML·CSS·JS를 새로 작성한다. 기획에 따라 사진, 실사 영상, Three.js, 2D 모션을 사용한다. 렌더러는 Supertonic M1 음성과 실측 자막 시각, 로컬 에셋을 영상 소스에 제공하고 HyperFrames를 실행한다. 출처는 각 영상의 연출에 맞게 화면에 배치한다.
 
-[아트 디렉션](skills/shorts-art-direction/SKILL.md)은 논문의 구체적인 입력 사례를 골라 논문의 핵심 원리에 따라 움직이고 달라지는 모습을 설계한다. 각 장면의 배치, 배경, 자막 높이, 움직임과 전환을 개별적으로 정한다. 깊이와 층이 의미 있는 경우 Three.js를 쓰고 시간 경계와 수치 비교에는 HyperFrames의 SVG와 2D 모션을 활용한다. `visual-review.json`에는 장면별 근거와 소재가 기록된다. 독립 검수는 실제 MP4의 장면 첫·중간·마지막 프레임을 내레이션과 대조하고, 판정과 영상 해시를 `visual-qa.json`에 기록한다. 시각 검수에서 받은 수정 사항은 한 번 반영해 다시 렌더한다.
+실제 MP4에서 1080×1920, H.264/AAC, 45–60초, 음량을 검사한다. [영상 검수](skills/research-shorts-render-qa/SKILL.md)는 인코딩된 프레임을 원문 근거와 자막 시각에 대조하고 `visual-qa.json`에 판정과 영상 해시를 남긴다. 흥미도, 설명력, 디자인 완성도에 대한 관찰은 별도로 기록한다. 기존에 저장된 스토리는 이전 방식으로 재생성할 수 있다. [렌더러 설치](media/setup.ps1)
 
-실사 이미지나 영상은 장면을 직접 설명하는 경우에 검색한다. Pixabay API를 쓰려면 Shorts의 `.env`에 `SHORTS_PIXABAY_API_KEY`를 설정한다. 검색 결과는 24시간 캐시한다. 태그로 관련 후보를 고른 뒤 실제 이미지와 영상 프레임을 읽고, 계획한 세로 크롭의 해상도, 노출, 대비와 디테일을 비교한다. 화면에 출처를 표시하고 다른 논문에 같은 소재를 쓰지 않는다. 적합한 소재가 없으면 원문에 근거한 시각화를 사용한다. [Pixabay API](https://pixabay.com/api/docs/) · [Pixabay 라이선스](https://pixabay.com/service/license-summary/)
+실사 이미지나 영상은 장면을 직접 설명하는 경우에 검색한다. Pixabay API를 쓰려면 Shorts의 `.env`에 `SHORTS_PIXABAY_API_KEY`를 설정한다. 검색 결과는 24시간 캐시한다. 태그로 후보를 고른 뒤 계획한 세로 크롭의 해상도, 노출, 대비와 디테일을 비교한다. 소재의 제작자·원본·라이선스는 버전별 메타데이터와 YouTube 설명에 기록한다. 영상에는 논문 출처를 표시한다. 적합한 소재가 없으면 원문에 근거한 시각화를 사용한다. [Pixabay API](https://pixabay.com/api/docs/) · [Pixabay 라이선스](https://pixabay.com/service/license-summary/)
 
 ## Slack 앱과 승인자 등록
 

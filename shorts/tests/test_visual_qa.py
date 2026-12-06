@@ -31,6 +31,14 @@ TIMELINE = {
 
 
 class SamplingTests(unittest.TestCase):
+    def test_creative_sampling_covers_full_video_with_arbitrary_segment_count(self):
+        scenes = [{'kind': f'beat-{index}', 'start': index*4, 'end': (index+1)*4, 'cues': []}
+                  for index in range(12)]
+        samples = _sample_frames({'creative': {}, 'scenes': scenes}, {'duration': 48, 'scenes': scenes}, 24)
+        self.assertEqual(samples[0]['scene_kind'], 'beat-0')
+        self.assertEqual(samples[-1]['scene_kind'], 'beat-11')
+        self.assertEqual(samples[-1]['frame'], 48*24-1)
+
     def test_first_and_last_frames_straddle_boundary_and_mid_records_active_cue(self):
         samples = _sample_frames(STORY, TIMELINE, 24)
         self.assertEqual([entry['frame'] for entry in samples], [0, 35, 71, 72, 107, 143])

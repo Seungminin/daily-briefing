@@ -4,10 +4,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from shorts_agent.creative import _CompositionMarkup, synthesize, validate_sources
 from shorts_agent.production import (
     MediaError,
     SAMPLE_RATE,
     _media_environment,
+    _narration_displacement,
     assemble_timeline,
     caption_boundaries,
     caption_chunks,
@@ -18,6 +20,63 @@ from shorts_agent.production import (
 
 
 class ProductionTests(unittest.TestCase):
+    def test_audio_sync_gate_rejects_delayed_aac_samples(self):
+        import numpy as np
+
+        rate = 4000
+        original = np.random.default_rng(12).normal(0, .1, 6*rate).astype(np.float32)
+        self.assertEqual(_narration_displacement(original, original * .9, rate), 0)
+        delayed = np.pad(original, (rate // 8, 0))[:len(original)]
+        with self.assertRaisesRegex(MediaError, 'out of sync'):
+            _narration_displacement(original, delayed, rate)
+
+    def test_creative_video_trim_preserves_layout_and_fallback_keeps_id(self):
+        markup = _CompositionMarkup('<video id="news" class="bleed" data-start="2" data-duration="4" '
+                                    'data-media-start="1" {{video:opening}}></video>')
+        timeline = {'opening': {'start': 0, 'end': 7}}
+        missing = markup.mount_videos({}, timeline, 50)
+        self.assertIn('id="news" class="bleed" hidden', missing)
+        assets = {'opening': {'kind': 'video', 'path': 'stock/news.mp4', 'duration': 9}}
+        mounted = markup.mount_videos(assets, timeline, 50)
+        self.assertIn('class="bleed clip"', mounted)
+        self.assertIn('data-start="2.000000000" data-duration="4.000000000"', mounted)
+        self.assertIn('data-media-start="1"', mounted)
+
+    def test_creative_composition_rejects_external_compiler_assets(self):
+        for markup, css in [
+            ('<link rel="stylesheet" href="https://example.org/film.css">', ''),
+            ('<img src="../private.jpg">', ''),
+            ('<canvas></canvas>', 'canvas { background: url(https://example.org/image.png) }'),
+        ]:
+            with self.subTest(markup=markup, css=css), self.assertRaises(ValueError):
+                validate_sources({'html': markup, 'css': css}, {'opening'})
+
+    def test_creative_measurement_accepts_a_long_visual_only_continuous_take(self):
+        with TemporaryDirectory() as directory:
+            timeline = synthesize([{'kind': 'continuous', 'hold': 48, 'speech': []}],
+                                  Path(directory) / 'narration.wav', None)
+        self.assertEqual(timeline['duration'], 48)
+        self.assertEqual(timeline['scenes'], [{'kind': 'continuous', 'start': 0, 'end': 48, 'cues': []}])
+
+    def test_creative_caption_keeps_digits_while_tts_uses_korean_pronunciation(self):
+        import numpy as np
+
+        class FakeVoice:
+            def get_voice_style(self, name):
+                return name
+
+            def synthesize(self, text, voice, **options):
+                self.spoken = text
+                return np.full(SAMPLE_RATE, .09), None
+
+        line = {'text': '14.83%였어요.', 'spoken': '십사 점 팔삼 퍼센트였어요.'}
+        voice = FakeVoice()
+        with TemporaryDirectory() as directory:
+            timeline = synthesize([{'kind': 'opening', 'hold': 47, 'speech': [line]}],
+                                  Path(directory) / 'narration.wav', voice)
+        self.assertEqual(voice.spoken, line['spoken'])
+        self.assertEqual(timeline['scenes'][0]['cues'], [{'text': line['text'], 'start': 0, 'end': 1}])
+
     def test_cue_boundary_prefers_measured_pause_inside_spoken_sentence(self):
         import numpy as np
 

@@ -224,7 +224,7 @@ def _run(command: list[str], *, log: Path, timeout: int, env: dict, cwd: Path | 
             raise MediaError(f"{Path(command[0]).name} failed. See {log}.") from exc
 
 
-def _synthesize(scenes: list[dict], output: Path) -> dict:
+def _synthesize(scenes: list[dict], output: Path, *, creative=False) -> dict:
     import numpy as np
     from supertonic import TTS
 
@@ -233,10 +233,13 @@ def _synthesize(scenes: list[dict], output: Path) -> dict:
               intra_op_num_threads=1, inter_op_num_threads=1)
     if tts.sample_rate != SAMPLE_RATE:
         raise MediaError(f"Expected a Supertonic voice sampled at {SAMPLE_RATE} Hz.")
-    if "subtitles" in scenes[0]:
+    if creative or "subtitles" in scenes[0]:
         rng = np.random.get_state()
         try:
             np.random.seed(1107)
+            if creative:
+                from .creative import synthesize
+                return synthesize(scenes, output, tts)
             return _synthesize_research(scenes, output, tts)
         finally:
             np.random.set_state(rng)
@@ -337,13 +340,17 @@ def _synthesize_research(scenes, output, tts):
     return {"duration": duration, "tempo": tempo, "scenes": timing}
 
 
-def _prepare_composition(story: dict, timeline: dict, composition: Path) -> dict:
+def _copy_composition_libraries(composition: Path):
     modules = MEDIA_DIR / "node_modules"
     for filename in ("three.module.js", "three.core.js"):
         shutil.copyfile(modules / "three" / "build" / filename, composition / filename)
     font_dir = modules / "@fontsource-variable" / "noto-sans-kr"
     shutil.copyfile(font_dir / "index.css", composition / "font.css")
     shutil.copytree(font_dir / "files", composition / "files", dirs_exist_ok=True)
+
+
+def _prepare_composition(story: dict, timeline: dict, composition: Path) -> dict:
+    _copy_composition_libraries(composition)
     for filename in ("composition.css", "composition.js", "architecture.js", "planned-visuals.js",
                      "directed-shots.css", "directed-shots.js"):
         shutil.copyfile(MEDIA_DIR / filename, composition / filename)
@@ -465,13 +472,67 @@ def _check_loudness(ffmpeg, video, env):
     return float(values[-1])
 
 
+def _narration_displacement(reference, encoded, sample_rate):
+    """Measure AAC alignment at the strongest speech excerpt in each third."""
+    import numpy as np
+
+    window = sample_rate // 2
+    radius = sample_rate // 4
+    blocks = reference[:len(reference) // window * window].reshape(-1, window)
+    padded = np.pad(encoded, (radius, radius + max(0, len(reference)-len(encoded))))
+    offsets = []
+    for group in np.array_split(np.arange(len(blocks)), 3):
+        if not len(group):
+            continue
+        index = group[np.argmax(np.sum(blocks[group] ** 2, axis=1))]
+        excerpt = blocks[index]
+        energy = np.sum(excerpt ** 2)
+        if energy < .002:
+            continue
+        start = index * window
+        candidate = padded[start:start + window + 2*radius]
+        scores = np.correlate(candidate, excerpt, mode='valid')
+        accumulated = np.r_[0, np.cumsum(candidate ** 2, dtype=np.float64)]
+        energies = accumulated[window:] - accumulated[:-window]
+        scores = scores / np.sqrt(np.maximum(energies * energy, 1e-12))
+        best = int(np.argmax(scores))
+        if scores[best] < .6:
+            raise MediaError("The MP4 audio does not match the timed narration.")
+        offsets.append(abs(best-radius) / sample_rate)
+    if not offsets or max(offsets) > 2 / FPS:
+        raise MediaError("The encoded audio is out of sync with the measured caption timeline.")
+    return round(max(offsets) * 1000, 1)
+
+
+def _check_narration_sync(ffmpeg, narration, video, env):
+    import numpy as np
+
+    rate = 4000
+
+    def decode(path):
+        command = [ffmpeg, '-nostdin', '-v', 'error', '-threads', '1', '-i', str(path),
+                   '-map', '0:a:0', '-ac', '1', '-ar', str(rate), '-f', 'f32le', '-']
+        try:
+            result = subprocess.run(command, capture_output=True, check=True, timeout=60, env=env,
+                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise MediaError('Unable to decode narration for the audio sync check.') from exc
+        return np.frombuffer(result.stdout, dtype='<f4')
+
+    return _narration_displacement(decode(narration), decode(video), rate)
+
+
 def produce(story: dict, directory: Path) -> Path:
     """Render and verify one story, then publish the verified MP4 in its version directory."""
     directory = directory.resolve()
     scenes = story["scenes"]
-    if "title_lines" in story:
+    original = "creative" in story
+    if original or "title_lines" in story:
         from .editorial import validate_story
         validate_story(story)
+    if original:
+        from .creative import media_sources, prepare
+    elif "title_lines" in story:
         scenes = [*scenes, {"kind": "source", "heading": "논문 원문",
                            "narration": "논문 원문은 영상 설명에서 확인하세요.",
                            "subtitles": ["원문은 영상 설명에서 확인"],
@@ -490,7 +551,7 @@ def produce(story: dict, directory: Path) -> Path:
     composition.mkdir(exist_ok=True)
     raw_audio = directory / "narration-raw.wav"
     try:
-        timeline = _synthesize(scenes, raw_audio)
+        timeline = _synthesize(scenes, raw_audio, creative=original)
     except (ImportError, OSError, RuntimeError) as exc:
         if isinstance(exc, MediaError):
             raise
@@ -516,7 +577,10 @@ def produce(story: dict, directory: Path) -> Path:
     shutil.copyfile(narration, composition / "narration.wav")
     write_captions(timeline, directory / "captions.vtt")
     (directory / "timing.json").write_text(json.dumps(timeline, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    assets = _prepare_composition(story, timeline, composition)
+    if original:
+        report = prepare(story, timeline, composition)
+    else:
+        assets = _prepare_composition(story, timeline, composition)
 
     pending_video = directory / "video.pending.mp4"
     hf_cache = CACHE_DIR / "hyperframes"
@@ -544,12 +608,19 @@ def produce(story: dict, directory: Path) -> Path:
     probe = json.loads(result.stdout)
     probe["format"]["filename"] = "video.mp4"
     validate_video_probe(probe, timeline["duration"])
-    if "title_lines" in story:
+    if "title_lines" in story or (original and any(scene["speech"] for scene in scenes)):
         probe["integrated_lufs"] = _check_loudness(ffmpeg, pending_video, env)
+    if original and any(scene["speech"] for scene in scenes):
+        probe["narration_displacement_ms"] = _check_narration_sync(ffmpeg, narration, pending_video, env)
     if "visual_plan" in story:
         report = _visual_review({**story, "scenes": scenes[:-1]}, assets)
+    if original or "visual_plan" in story:
         (directory / "visual-review.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
                                                     encoding="utf-8")
+    if original:
+        sources = media_sources(report["assets"])
+        (directory / "media-sources.json").write_text(json.dumps(sources, ensure_ascii=False, indent=2) + "\n",
+                                                     encoding="utf-8")
     (directory / "ffprobe.json").write_text(json.dumps(probe, indent=2) + "\n", encoding="utf-8")
     video = directory / "video.mp4"
     pending_video.replace(video)

@@ -181,6 +181,13 @@ class ReadResearchTests(unittest.TestCase):
 
 
 class StoryTests(unittest.TestCase):
+    def test_creative_story_accepts_one_unrestricted_scene_and_checks_sources(self):
+        story = creative_story_fixture()
+        self.assertEqual(validate_story(story), story)
+        story['scenes'][0]['source_refs'] = ['unknown']
+        with self.assertRaisesRegex(ValueError, 'evidence'):
+            validate_story(story)
+
     def test_new_editorial_requires_a_visual_plan_but_old_drafts_are_readable(self):
         old = story_fixture()
         self.assertIs(validate_story(old), old)
@@ -242,7 +249,8 @@ class StoryTests(unittest.TestCase):
             self.assertEqual(schema_path.parent, destination.parent)
             schema = json.loads(schema_path.read_text(encoding='utf-8'))
             self.assertNotIn('youtube_visibility', schema['properties'])
-            destination.write_text(json.dumps(directed_story_fixture(), ensure_ascii=False), encoding='utf-8')
+            self.assertIn('creative', schema['properties'])
+            destination.write_text(json.dumps(creative_story_fixture(), ensure_ascii=False), encoding='utf-8')
             event = {'type': 'item.completed', 'item': {'type': 'web_search', 'query': SOURCE}}
             return subprocess.CompletedProcess(command, 0, json.dumps(event), '')
 
@@ -251,7 +259,7 @@ class StoryTests(unittest.TestCase):
             os.environ, {'OPENAI_API_KEY': 'dummy', 'SHORTS_PIXABAY_API_KEY': 'dummy'}
         ):
             result = build_story(ITEM, Path(temporary), feedback='한국어 표현을 간결하게', previous=previous)
-        self.assertEqual(result, {**directed_story_fixture(), 'youtube_visibility': 'public'})
+        self.assertEqual(result, {**creative_story_fixture(), 'youtube_visibility': 'public'})
 
     @patch('shorts_agent.editorial._codex_prefix', return_value=['codex.exe'])
     @patch('shorts_agent.editorial.subprocess.run')
@@ -265,7 +273,7 @@ class StoryTests(unittest.TestCase):
     @patch('shorts_agent.editorial.subprocess.run')
     def test_a_different_primary_paper_is_rejected(self, run, _prefix):
         def complete(command, **_options):
-            story = directed_story_fixture()
+            story = creative_story_fixture()
             different = 'https://arxiv.org/abs/2609.01235'
             story['source_url'] = different
             for evidence in story['evidence']:
@@ -279,6 +287,23 @@ class StoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaisesRegex(ValueError, 'different primary paper'):
                 build_story(ITEM, Path(temporary))
+
+
+def creative_story_fixture():
+    story = directed_story_fixture()
+    scene = story['scenes'][0]
+    return {
+        'title': '논문 하나의 질문을 자유롭게 쓴 제목',
+        'source_url': story['source_url'],
+        'evidence': story['evidence'],
+        'youtube': story['youtube'],
+        'creative': {'concept': '끊기지 않는 카메라', 'html': '<h1>연구</h1>', 'css': '',
+                     'javascript': 'export function draw() {}'},
+        'scenes': [{'kind': 'continuous', 'source_refs': [scene['source_ref']], 'hold': 4,
+                    'speech': [{'text': '14.83%였어요.', 'spoken': '십사 점 팔삼 퍼센트였어요.'},
+                               {'text': '지금까지 예측 논문이었습니다.', 'spoken': None}],
+                    'stock': {'kind': 'none', 'query': '', 'terms': [], 'reason': '', 'focus_x': 50}}],
+    }
 
 
 if __name__ == '__main__':

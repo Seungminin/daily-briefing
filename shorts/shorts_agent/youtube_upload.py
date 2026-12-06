@@ -59,12 +59,18 @@ def _structured_description(data, source):
     paper_title, authors, affiliation, day = (
         _description_line(data.get(field)) for field in ("paper_title", "authors", "affiliation", "published_date")
     )
+    media = data.get("media_sources", [])
+    if not isinstance(media, list) or any(not isinstance(entry, dict) for entry in media):
+        raise QueueError("YouTube media sources must be structured.")
+    credits = [f"• {_description_line(entry.get('credit'))} · {_description_line(entry.get('url'))} "
+               f"· {_description_line(entry.get('license_url'))}" for entry in media]
     return "\n".join([
         " ".join(OPENING_TAGS), _description_line(summary), "",
         f"논문: {paper_title}", f"저자·소속: {authors} · {affiliation}", f"발표일: {day}",
         f"원문: {_description_line(source)}", "",
         *(f"• {_description_line(entry.get('text'))}" for entry in findings),
         f"한계: {_description_line(limitation.get('text'))}", "",
+        *(["영상 소재 출처", *credits, ""] if credits else []),
         *DISCLOSURES, *(["", " ".join(topic_tags)] if topic_tags else []),
     ])
 

@@ -167,10 +167,10 @@ class Worker:
                         if audio_retry:
                             raise
                         audio_retry = True
-                        instructions = ("Adjust only the length of the spoken Korean and its synchronized subtitles "
-                                        f"to fit the measured timing. Preserve the art direction and verified facts. {exc}")
+                        instructions = ("Adjust the spoken Korean, synchronized subtitles, or authored pauses "
+                                        f"to fit the measured timeline. Preserve the verified facts and visual intent. {exc}")
                     else:
-                        if not story.get('scenes') or 'direction' not in story['scenes'][0]:
+                        if 'creative' not in story and (not story.get('scenes') or 'direction' not in story['scenes'][0]):
                             break
                         timeline = json.loads((directory / 'timing.json').read_text(encoding='utf-8'))
                         report = review_render(story, directory, output, timeline)
@@ -189,6 +189,12 @@ class Worker:
                     atomic_json(story_path, story)
                 if output.resolve() != path.resolve():
                     raise RuntimeError('Unexpected video output path')
+                if 'creative' in story:
+                    sources = json.loads((directory / 'media-sources.json').read_text(encoding='utf-8'))
+                    story['youtube']['media_sources'] = sources
+                    from .youtube_upload import upload_metadata
+                    upload_metadata(story)
+                    atomic_json(story_path, story)
                 self.queue.rendered(job, digest(path))
             elif job['state'] == 'posting':
                 if digest(path) != job['sha256']:

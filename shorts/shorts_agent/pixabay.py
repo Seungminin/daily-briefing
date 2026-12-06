@@ -71,7 +71,7 @@ def _tokens(text):
 
 def _plan(scene):
     visual = scene.get("visual")
-    stock = visual.get("stock") if isinstance(visual, dict) else None
+    stock = visual.get("stock") if isinstance(visual, dict) else scene.get("stock")
     if not isinstance(stock, dict):
         return None
     kind, query, terms = (stock.get(field) for field in ("kind", "query", "terms"))
@@ -87,7 +87,7 @@ def _plan(scene):
     if not useful or not all(required) or not any(set(term) - _GENERIC for term in required):
         return None
     direction = scene.get("direction")
-    focus = direction.get("stock_focus_x") if isinstance(direction, dict) else None
+    focus = direction.get("stock_focus_x") if isinstance(direction, dict) else stock.get("focus_x")
     crop_x = focus / 100 if type(focus) in (int, float) and 0 <= focus <= 100 else 0.5
     return kind, query, required, useful, crop_x
 
@@ -278,25 +278,28 @@ def _visual_score(ffmpeg, media, env, hit, crop_x):
     return sum(usable) / len(timestamps)
 
 
-def _resolve(db, plans, composition, cache, key, owner, ffmpeg, env):
+def _resolve(db, plans, composition, cache, key, owner, ffmpeg, env, *, creative=False):
     assets, searches, selected = {}, {}, set()
+    query_limit = len(plans) if creative else _MAX_QUERIES
+    asset_limit = len(plans) if creative else _MAX_ASSETS
+    attempt_limit = 3 * len(plans) if creative else _MAX_MEDIA_ATTEMPTS
     attempts = 0
     for index, (slot, plan) in enumerate(plans):
-        if len(assets) >= _MAX_ASSETS or attempts >= _MAX_MEDIA_ATTEMPTS:
+        if len(assets) >= asset_limit or attempts >= attempt_limit:
             break
         if slot in assets:
             continue
         kind, query, required, useful, crop_x = plan
         search = kind, query
         if search not in searches:
-            if len(searches) >= _MAX_QUERIES:
+            if len(searches) >= query_limit:
                 continue
             try:
                 searches[search] = _search(db, kind, query, key)
             except (OSError, ValueError):
                 searches[search] = []
-        available = _MAX_MEDIA_ATTEMPTS - attempts
-        if len(assets) + 1 < _MAX_ASSETS and any(other != slot for other, _ in plans[index + 1:]):
+        available = min(3, attempt_limit-attempts) if creative else attempt_limit-attempts
+        if not creative and len(assets) + 1 < asset_limit and any(other != slot for other, _ in plans[index + 1:]):
             available = min(2, available)
         reviewed = []
         for hit in searches[search]:
@@ -361,6 +364,7 @@ def resolve_stock(scenes, composition, cache, *, key, paper_id=None):
                 CREATE TABLE IF NOT EXISTS queries (lookup TEXT PRIMARY KEY, fetched REAL, hits TEXT);
                 CREATE TABLE IF NOT EXISTS used (asset TEXT PRIMARY KEY, owner TEXT, slot TEXT);
             """)
-            return _resolve(db, plans, composition, cache, key.strip(), owner, ffmpeg, env)
+            return _resolve(db, plans, composition, cache, key.strip(), owner, ffmpeg, env,
+                            creative=any('stock' in scene for scene in scenes))
     except (MediaError, OSError, sqlite3.Error):
         return {}
