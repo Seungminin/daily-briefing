@@ -2,6 +2,27 @@ const CANDIDATE_LIGHT = '#f9f8ff';
 const CANDIDATE_DARK = '#10121d';
 const PANEL_WIDTH = 794;
 const PANEL_HEIGHT = 466;
+const DEFAULT_MOTION = {
+  hero: 'hold', timeline: 'reveal', flow: 'trace', mechanism: 'trace', comparison: 'reveal',
+  matrix: 'focus', takeaways: 'focus', source: 'hold',
+};
+
+export function sceneTreatment(visual, hasMedia) {
+  const framing = visual.framing ?? 'open';
+  return {
+    framing: framing === 'full_bleed' && !hasMedia ? 'open' : framing,
+    motion: visual.motion ?? DEFAULT_MOTION[visual.kind] ?? 'focus',
+  };
+}
+
+export function cueTreatment(motion, active, time, start) {
+  const phase = (duration) => Math.min(1, Math.max(0, (time - start) / duration));
+  return {
+    entry: motion === 'reveal' ? phase(0.36) : 1,
+    trace: motion === 'trace' && active ? phase(0.68) : 0,
+    focus: motion !== 'hold' && active,
+  };
+}
 
 function element(tag, className, text) {
   const result = document.createElement(tag);
@@ -177,29 +198,46 @@ function diagram(scene, source) {
 export function createPlannedVisuals({ story, root, board, canvas, nodeLabels, architecture }) {
   applyDirection(root, story.visual_plan);
   const picture = document.getElementById('planned-image');
-  const loaded = new Map();
+  const preloaded = new Set();
   for (const scene of story.scenes) {
-    if (scene.asset?.kind === 'image' && !loaded.has(scene.asset.path)) {
+    if (scene.asset?.kind === 'image' && scene.asset.path && !preloaded.has(scene.asset.path)) {
+      preloaded.add(scene.asset.path);
       const image = new Image();
       image.src = scene.asset.path;
-      loaded.set(scene.asset.path, image.decode().catch(() => null));
+      image.decode().catch(() => {});
     }
   }
   let currentImage = Promise.resolve();
   let motionItems = [];
+  let stepCount = 1;
   let activeMechanism = false;
+  let motion = 'hold';
+  let activeScene;
 
   function buildScene(scene) {
+    activeScene = scene;
     const visual = scene.visual ?? (scene.kind === 'source' ? {
       kind: 'source', nodes: scene.visual_nodes.map((label) => ({ label })),
     } : null);
     const visualKind = visual?.kind ?? 'takeaways';
+    const hasMedia = Boolean(scene.asset?.path && ['image', 'video'].includes(scene.asset.kind));
+    const treatment = sceneTreatment(visual ?? { kind: visualKind }, hasMedia);
+    motion = treatment.motion;
     root.dataset.plannedScene = scene.kind;
-    root.dataset.mediaKind = scene.asset?.kind ?? 'none';
-    picture.hidden = scene.asset?.kind !== 'image';
+    root.dataset.sceneFraming = treatment.framing;
+    root.dataset.sceneMotion = motion;
+    root.dataset.mediaKind = hasMedia ? scene.asset.kind : 'none';
+    picture.hidden = root.dataset.mediaKind !== 'image';
     if (!picture.hidden) {
       picture.src = scene.asset.path;
-      currentImage = loaded.get(scene.asset.path);
+      currentImage = picture.decode().catch(() => {
+        if (activeScene === scene) {
+          picture.hidden = true;
+          root.dataset.mediaKind = 'none';
+          if (treatment.framing === 'full_bleed') root.dataset.sceneFraming = 'open';
+          board.querySelector('.planned-media-credit')?.remove();
+        }
+      });
     } else {
       currentImage = Promise.resolve();
     }
@@ -215,25 +253,34 @@ export function createPlannedVisuals({ story, root, board, canvas, nodeLabels, a
       : nodeGroup(scene.visual_nodes.map((label) => ({ label })), 'takeaways');
     board.replaceChildren(content);
     if (visual?.caption && visual.caption !== scene.heading) board.append(element('div', 'planned-annotation', visual.caption));
-    if (scene.asset?.credit) {
+    if (hasMedia && scene.asset.credit) {
       board.append(element('div', 'planned-media-credit', `자료 화면 · ${scene.asset.credit}`));
     }
     motionItems = [...board.querySelectorAll('[data-visual-step]')];
+    stepCount = Math.max(1, ...motionItems.map((item) => Number(item.dataset.visualStep) + 1));
   }
 
   function seek(time, scene, cueIndex) {
-    const count = Math.max(1, ...motionItems.map((item) => Number(item.dataset.visualStep) + 1));
-    for (const item of motionItems) {
-      const index = Number(item.dataset.visualStep);
+    const activeCue = Math.max(0, cueIndex);
+    const stateFor = (index, count, focusIndex) => {
       const cue = Math.floor(index * scene.cues.length / count);
-      const start = cue === 0 ? scene.start : scene.cues[cue]?.start ?? scene.start;
-      const reveal = Math.max(0, Math.min(1, (time - start + 0.08) / 0.36));
-      item.style.setProperty('--reveal', String(reveal));
-      item.classList.toggle('cue-current', cue === Math.max(0, cueIndex));
+      const focused = focusIndex === undefined ? cue === activeCue : index === focusIndex;
+      const anchor = focusIndex !== undefined && focused && motion === 'trace' ? activeCue : cue;
+      const start = anchor === 0 ? scene.start : scene.cues[anchor]?.start ?? scene.start;
+      return cueTreatment(motion, focused, time, start);
+    };
+    for (const item of motionItems) {
+      const { entry, trace, focus } = stateFor(Number(item.dataset.visualStep), stepCount);
+      item.style.setProperty('--reveal', String(entry));
+      item.style.setProperty('--trace', String(trace));
+      item.style.setProperty('--cue-rise', `${Math.round(14 * (1 - entry) ** 2)}px`);
+      item.classList.toggle('cue-current', focus);
     }
     if (activeMechanism) {
-      const focus = Math.floor(Math.max(0, cueIndex) * scene.visual.nodes.length / Math.max(1, scene.cues.length));
-      architecture.draw(Math.max(0, time - scene.start), focus);
+      const nodes = scene.visual.nodes;
+      const focusIndex = Math.floor(activeCue * nodes.length / Math.max(1, scene.cues.length));
+      const states = nodes.map((_, index) => stateFor(index, nodes.length, focusIndex));
+      architecture.draw(Math.max(0, time - scene.start), undefined, states);
     }
   }
 

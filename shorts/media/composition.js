@@ -153,7 +153,7 @@ function draw(time) {
     activeCue = cue;
     caption.textContent = cue?.text ?? '';
   }
-  const reveal = Math.min(1, moment / 0.35);
+  const reveal = planned && root.dataset.sceneMotion === 'hold' ? 1 : Math.min(1, moment / 0.35);
   heading.style.transform = `translateY(${Math.round(15 * (1 - reveal) ** 3)}px)`;
   progress.style.transform = `scaleX(${Math.min(1, time / story.duration)})`;
   if (planned) {

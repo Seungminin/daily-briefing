@@ -398,11 +398,12 @@ def _visual_review(story, assets):
         visual = scene["visual"]
         stages.append({
             "kind": scene["kind"], "visual": visual["kind"], "explanation": visual["caption"],
+            "framing": visual.get("framing", "open"), "motion": visual.get("motion"),
             "source_ref": scene["source_ref"], "requested_stock": visual["stock"]["kind"],
             "stock_reason": visual["stock"]["reason"], "asset": assets.get(scene["kind"]),
         })
-    design = json.dumps([plan["title_layout"], plan["palette"], [stage["visual"] for stage in stages]],
-                        sort_keys=True).encode("utf-8")
+    treatments = [(stage["visual"], stage["framing"], stage["motion"]) for stage in stages]
+    design = json.dumps([plan["title_layout"], plan["palette"], treatments], sort_keys=True).encode("utf-8")
     signature = hashlib.sha256(design).hexdigest()
     from .intake import canonical_paper_key
     paper = canonical_paper_key(story["source_url"])

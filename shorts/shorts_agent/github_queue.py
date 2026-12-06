@@ -29,6 +29,16 @@ class HTTPFailure(QueueError):
         self.status = status
 
 
+def require_visibility(visibility):
+    if visibility not in ('public', 'private'):
+        raise QueueError('Unsupported YouTube visibility.')
+    return visibility
+
+
+def story_visibility(story):
+    return require_visibility(story.get('youtube_visibility', 'private'))
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -80,6 +90,7 @@ class Approval:
     video_id: str
     version: int
     sha256: str
+    visibility: str = 'private'
 
     def __post_init__(self):
         if not isinstance(self.video_id, str) or not re.fullmatch(r"[0-9a-f]{24}", self.video_id):
@@ -88,9 +99,13 @@ class Approval:
             raise QueueError("Invalid approved version.")
         if not isinstance(self.sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", self.sha256):
             raise QueueError("Invalid approved SHA-256 hash.")
+        require_visibility(self.visibility)
 
     def inputs(self):
-        return {"video_id": self.video_id, "version": str(self.version), "sha256": self.sha256}
+        inputs = {"video_id": self.video_id, "version": str(self.version), "sha256": self.sha256}
+        if self.visibility == 'public':
+            inputs['visibility'] = self.visibility
+        return inputs
 
     def matches(self, record):
         return record is not None and (
@@ -98,6 +113,7 @@ class Approval:
             and type(record.get("version")) is int
             and record["version"] == self.version
             and record.get("sha256") == self.sha256
+            and record.get('visibility', 'private') == self.visibility
         )
 
 
@@ -272,13 +288,16 @@ class GitHubQueue:
 
 
 def publish_approval(video_id: str, version: int, video: Path, story: dict, *,
-                     expected_sha256: str | None = None, environ=None) -> dict[str, str]:
+                     expected_sha256: str | None = None, approved_visibility: str = 'private',
+                     environ=None) -> dict[str, str]:
     """Queue an immutable approved artifact, then dispatch the default-branch workflow."""
+    if story_visibility(story) != approved_visibility:
+        raise QueueError('The story visibility does not match the approved Slack card.')
     with video.open("rb") as artifact:
         media = artifact.read(MAX_VIDEO_BYTES + 1)
     if not media or len(media) > MAX_VIDEO_BYTES:
         raise QueueError("The approved MP4 must be between 1 byte and 50 MiB.")
-    approval = Approval(video_id, version, hashlib.sha256(media).hexdigest())
+    approval = Approval(video_id, version, hashlib.sha256(media).hexdigest(), approved_visibility)
     if expected_sha256 is not None and approval.sha256 != expected_sha256:
         raise QueueError("The local MP4 no longer matches the approved SHA-256 hash.")
     manifest = {field: story[field] for field in ("title", "source_url")}
@@ -287,6 +306,8 @@ def publish_approval(video_id: str, version: int, video: Path, story: dict, *,
     else:
         manifest.update(description=story["description"], hashtags=story["hashtags"])
     manifest.update({"video_id": video_id, "version": version, "sha256": approval.sha256, "status": "approved"})
+    if approval.visibility == 'public':
+        manifest['visibility'] = approval.visibility
 
     environ = os.environ if environ is None else environ
     repository = required_config(environ, "SHORTS_QUEUE_REPOSITORY")

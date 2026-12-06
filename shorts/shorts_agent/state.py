@@ -22,11 +22,13 @@ class Queue:
                 CREATE TABLE IF NOT EXISTS jobs (
                     video_id TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1,
                     state TEXT NOT NULL DEFAULT 'queued', item TEXT NOT NULL,
-                    feedback TEXT, sha256 TEXT, approved_by TEXT, error TEXT
+                    feedback TEXT, sha256 TEXT, approved_by TEXT, error TEXT,
+                    approved_visibility TEXT NOT NULL DEFAULT 'private'
                 );
                 CREATE TABLE IF NOT EXISTS previews (
                     video_id TEXT NOT NULL, version INTEGER NOT NULL,
                     file_id TEXT NOT NULL, message_ts TEXT NOT NULL,
+                    visibility TEXT NOT NULL DEFAULT 'private',
                     PRIMARY KEY(video_id, version)
                 );
                 CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY);
@@ -36,6 +38,11 @@ class Queue:
                 );
                 CREATE TABLE IF NOT EXISTS paper_aliases (alias TEXT PRIMARY KEY, video_id TEXT NOT NULL);
             ''')
+            db.execute('BEGIN IMMEDIATE')
+            if 'approved_visibility' not in {column['name'] for column in db.execute('PRAGMA table_info(jobs)')}:
+                db.execute("ALTER TABLE jobs ADD COLUMN approved_visibility TEXT NOT NULL DEFAULT 'private'")
+            if 'visibility' not in {column['name'] for column in db.execute('PRAGMA table_info(previews)')}:
+                db.execute("ALTER TABLE previews ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'")
 
     @contextmanager
     def connect(self):
@@ -101,26 +108,34 @@ class Queue:
                                 (job['video_id'], job['version']))
             if result.rowcount != 1:
                 raise RuntimeError('Review version changed while posting')
-            db.execute('''INSERT INTO previews VALUES (?, ?, ?, ?)
+            db.execute('''INSERT INTO previews (video_id, version, file_id, message_ts) VALUES (?, ?, ?, ?)
                 ON CONFLICT(video_id, version) DO UPDATE SET message_ts=excluded.message_ts''',
                 (job['video_id'], job['version'], file_id, message_ts))
 
-    def preview_uploaded(self, job, file_id):
+    def preview_uploaded(self, job, file_id, *, visibility='private'):
+        if visibility not in ('public', 'private'):
+            raise ValueError('Unsupported YouTube review visibility')
         with self.connect() as db:
-            db.execute('INSERT INTO previews VALUES (?, ?, ?, ?)',
-                       (job['video_id'], job['version'], file_id, ''))
+            db.execute('''INSERT INTO previews (video_id, version, file_id, message_ts, visibility)
+                VALUES (?, ?, ?, ?, ?)''', (job['video_id'], job['version'], file_id, '', visibility))
 
-    def act(self, video_id, version, action, user, feedback=None, *, message_ts=None):
+    def act(self, video_id, version, action, user, feedback=None, *, message_ts=None, visibility='private'):
         if action == 'revise' and not (feedback and feedback.strip()):
             raise ValueError('Revision requires feedback')
+        approving = action == 'approve'
+        if visibility not in ('public', 'private'):
+            raise ValueError('Unsupported YouTube approval visibility')
+        if approving and visibility == 'public' and not message_ts:
+            return False
         with self.connect() as db:
-            row = db.execute('''UPDATE jobs SET state=?, feedback=?, approved_by=?,
+            row = db.execute('''UPDATE jobs SET state=?, feedback=?, approved_by=?, approved_visibility=?,
                 version=version+?, sha256=CASE WHEN ? THEN NULL ELSE sha256 END
                 WHERE video_id=? AND version=? AND state='review'
-                AND (? IS NULL OR EXISTS (SELECT 1 FROM previews
-                    WHERE video_id=jobs.video_id AND version=jobs.version AND message_ts=?))''',
-                (ACTIONS[action], feedback, user if action == 'approve' else None,
-                 int(action == 'revise'), action == 'revise', video_id, version, message_ts, message_ts))
+                AND EXISTS (SELECT 1 FROM previews WHERE video_id=jobs.video_id AND version=jobs.version
+                    AND (? IS NULL OR message_ts=?) AND (NOT ? OR visibility=?))''',
+                (ACTIONS[action], feedback, user if approving else None, visibility if approving else 'private',
+                 int(action == 'revise'), action == 'revise', video_id, version, message_ts, message_ts,
+                 approving, visibility))
             if row.rowcount == 1 and action == 'revise':
                 db.execute("""INSERT INTO revision_cards SELECT video_id, version FROM previews
                     WHERE video_id=? AND version=? AND message_ts<>''""", (video_id, version))

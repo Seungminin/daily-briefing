@@ -181,7 +181,7 @@ class Worker:
                     raise RuntimeError('Missing approval or video hash mismatch')
                 story = json.loads(story_path.read_text(encoding='utf-8'))
                 publish_approval(job['video_id'], job['version'], path, story,
-                                 expected_sha256=job['sha256'])
+                                 expected_sha256=job['sha256'], approved_visibility=job['approved_visibility'])
                 self.queue.finished(job, 'dispatched')
             elif job['state'] == 'cancelling':
                 target = directory.parent.resolve()

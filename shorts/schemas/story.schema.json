@@ -37,8 +37,12 @@
     },
     "title_lines": {
       "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
       "items": {
-        "type": "string"
+        "type": "string",
+        "pattern": "^[^\\r\\n]{1,12}$",
+        "description": "One Korean title line, no more than 12 characters counting spaces and punctuation."
       }
     },
     "source_url": {
@@ -145,6 +149,7 @@
     },
     "scenes": {
       "type": "array",
+      "description": "Six to eight distinct roles in the order that explains this paper. Hook first, with method and results present. The renderer adds the source card.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -175,11 +180,21 @@
           "visual": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "caption", "nodes", "links", "metric_direction", "stock"],
+            "required": ["kind", "framing", "motion", "caption", "nodes", "links", "metric_direction", "stock"],
             "properties": {
               "kind": {
                 "type": "string",
                 "enum": ["hero", "timeline", "flow", "mechanism", "comparison", "matrix", "takeaways", "source"]
+              },
+              "framing": {
+                "type": "string",
+                "enum": ["open", "panel", "full_bleed"],
+                "description": "Choose the composition that makes this scene's subject and labels easy to understand."
+              },
+              "motion": {
+                "type": "string",
+                "enum": ["reveal", "focus", "trace", "hold"],
+                "description": "Choose movement that shows the scene's relationship, timing or result."
               },
               "caption": {"type": "string"},
               "nodes": {
@@ -230,7 +245,9 @@
           "subtitles": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[^\\r\\n]{1,16}$",
+              "description": "One readable cue per narration clause, no more than 16 characters counting spaces and punctuation."
             }
           },
           "source_ref": {

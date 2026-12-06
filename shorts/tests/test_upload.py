@@ -86,6 +86,40 @@ class UploadTests(unittest.TestCase):
     def run_upload(self):
         return process_upload(self.queue, self.approval, self.youtube, self.slack)
 
+    def test_private_dispatch_cannot_pick_up_a_public_manifest(self):
+        self.queue.manifest = {**MANIFEST, 'visibility':'public'}
+        with self.assertRaises(QueueError):
+            self.run_upload()
+        self.youtube.upload.assert_not_called()
+
+    def test_public_upload_records_and_notifies_public_visibility(self):
+        self.queue.manifest = {**MANIFEST, 'visibility':'public'}
+        self.approval = Approval(VIDEO_ID, 2, SHA256, 'public')
+        self.assertEqual(self.run_upload(), YOUTUBE_ID)
+        self.assertEqual(self.queue.receipt['visibility'], 'public')
+        self.slack.assert_called_once_with('https://www.youtube.com/watch?v=Xyz01234567', 'public')
+
+    def test_public_dispatch_cannot_resume_a_legacy_private_receipt(self):
+        self.queue.manifest = {**MANIFEST, 'visibility':'public'}
+        self.queue.receipt = {'video_id':VIDEO_ID, 'version':2, 'sha256':SHA256, 'status':'uploaded',
+                              'youtube_id':YOUTUBE_ID}
+        self.approval = Approval(VIDEO_ID, 2, SHA256, 'public')
+        with self.assertRaises(QueueError):
+            self.run_upload()
+        self.youtube.upload.assert_not_called()
+        self.slack.assert_not_called()
+
+    def test_public_dispatch_requires_story_to_match_the_approval(self):
+        with tempfile.TemporaryDirectory() as temp:
+            video = Path(temp) / 'video.mp4'
+            video.write_bytes(VIDEO)
+            public = {**STORY, 'youtube_visibility':'public'}
+            with patch('shorts_agent.github_queue.GitHub') as github:
+                for story, approved in ((STORY, 'public'), (public, 'private')):
+                    with self.subTest(approved=approved), self.assertRaisesRegex(QueueError, 'visibility'):
+                        publish_approval(VIDEO_ID, 2, video, story, approved_visibility=approved)
+            github.assert_not_called()
+
     def test_worker_checks_latest_approval_and_actual_bytes(self):
         for manifest, media in (
             ({**MANIFEST, "version": 3}, VIDEO),
@@ -140,10 +174,11 @@ class UploadTests(unittest.TestCase):
             self.assertEqual(media, VIDEO)
             return YOUTUBE_ID
 
-        def notify(link):
+        def notify(link, visibility):
             self.assertEqual(self.queue.receipt["youtube_id"], YOUTUBE_ID)
             self.assertEqual(self.queue.receipt["status"], "notifying")
             self.assertEqual(link, "https://www.youtube.com/watch?v=Xyz01234567")
+            self.assertEqual(visibility, 'private')
 
         self.youtube.upload.side_effect = upload
         self.slack.side_effect = notify
@@ -250,6 +285,25 @@ class UploadTests(unittest.TestCase):
             {"ref": "main", "inputs": inputs},
         )
 
+    def test_public_dispatch_binds_the_visibility_of_the_manifest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            video = Path(temp) / 'video.mp4'
+            video.write_bytes(VIDEO)
+            api = Mock()
+            api.request.return_value = {'state':'active'}
+            queue = Mock(default_branch='main')
+            with patch('shorts_agent.github_queue.GitHub', return_value=api), patch(
+                'shorts_agent.github_queue.GitHubQueue', return_value=queue
+            ):
+                publish_approval(VIDEO_ID, 2, video, {**STORY, 'youtube_visibility':'public'},
+                                 approved_visibility='public', environ={
+                                     'SHORTS_QUEUE_TOKEN':'token',
+                                     'SHORTS_QUEUE_REPOSITORY':'Example/private-queue',
+                                 })
+        queue.publish.assert_called_once_with({**MANIFEST, 'visibility':'public'}, VIDEO)
+        self.assertEqual(api.request.call_args.args[2]['inputs'],
+                         {'video_id':VIDEO_ID, 'version':'2', 'sha256':SHA256, 'visibility':'public'})
+
     def test_inactive_workflow_does_not_queue_video(self):
         with tempfile.TemporaryDirectory() as temp:
             video = Path(temp) / "video.mp4"
@@ -278,3 +332,23 @@ class UploadTests(unittest.TestCase):
         self.assertIn(b'"privacyStatus":"private"', setup.kwargs["body"])
         self.assertEqual(data.args[:2], ("PUT", session))
         self.assertEqual(data.kwargs["body"], VIDEO)
+
+    def test_youtube_visibility_mismatch_never_notifies_or_retries(self):
+        self.queue.manifest = {**MANIFEST, 'visibility':'public'}
+        self.approval = Approval(VIDEO_ID, 2, SHA256, 'public')
+        self.youtube = YouTube('client', 'secret', 'refresh')
+        session = 'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=fake'
+        with patch.object(self.youtube, 'access_token', return_value='access-token'), patch(
+            'shorts_agent.youtube_upload.request', side_effect=[
+                (b'', {'Location':session}),
+                (b'{"id":"Xyz01234567","status":{"privacyStatus":"private"}}', {}),
+            ]
+        ) as http:
+            with self.assertRaisesRegex(QueueError, 'outcome is uncertain'):
+                self.run_upload()
+            with self.assertRaisesRegex(QueueError, 'already attempted'):
+                self.run_upload()
+        self.assertEqual(http.call_count, 2)
+        self.assertIn(b'"privacyStatus":"public"', http.call_args_list[0].kwargs['body'])
+        self.assertEqual(self.queue.receipt['status'], 'uploading')
+        self.slack.assert_not_called()

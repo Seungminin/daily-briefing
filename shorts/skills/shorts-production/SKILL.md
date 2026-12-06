@@ -5,7 +5,7 @@ description: Use when making or checking a vertically framed Research Shorts vid
 
 # Shorts Production
 
-Write one or two brief Korean sentences per scene. Aim for roughly 320–450 spoken Korean characters across the storyboard to leave room for pauses and six readable scenes. Expand abbreviations or write them as they should be spoken. Keep captions and diagram labels short enough for a vertical phone screen.
+Write brief Korean sentences that follow the chosen visuals. Aim for 280–330 spoken characters across the storyboard to leave room for pauses. Spell abbreviations and numbers as they should be spoken. Keep captions and diagram labels short enough for a vertical phone screen.
 
 Make the Korean title specific to the verified contribution. Use the description for a plain-language explanation and the relevant caveat. Include a few targeted hashtags with a leading `#` and keep the original paper URL in `source_url` for the publisher.
 

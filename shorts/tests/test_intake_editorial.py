@@ -50,6 +50,8 @@ def planned_story_fixture():
             'metrics': [{'label':'시험 자료','value':88,'unit':'%'}] if layout == 'comparison' else [],
             'visual': {
                 'kind': layout, 'caption': '입력 표를 처리하고 나온 시험 자료의 예측값을 확인합니다.',
+                'framing': 'open' if layout != 'matrix' else 'panel',
+                'motion': 'trace' if layout in {'flow', 'mechanism'} else 'focus',
                 'nodes': [{'label':'입력 표','detail':'서로 다른 행'}, {'label':'예측값','detail':'시험 자료 산출값'}],
                 'links': [{'from':0,'to':1,'label':'표 데이터 전처리'}] if layout in {'flow','mechanism','timeline'} else [],
                 'metric_direction': 'higher' if layout == 'comparison' else 'neutral',
@@ -181,6 +183,14 @@ class StoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exact value'):
             validate_story(story, require_visual_plan=True)
 
+    def test_ai_can_reorder_research_scenes_and_leave_out_an_optional_role(self):
+        story = planned_story_fixture()
+        story['scenes'][1], story['scenes'][2] = story['scenes'][2], story['scenes'][1]
+        story['scenes'] = [scene for scene in story['scenes'] if scene['kind'] != 'comparison']
+        story['scenes'][1]['narration'] += ' 같은 자료로 반복해서 시험했습니다.'
+        story['scenes'][1]['subtitles'].append('같은 자료로 반복 시험')
+        self.assertIs(validate_story(story, require_visual_plan=True), story)
+
     def test_validation_requires_order_and_result_evidence(self):
         story = story_fixture()
         self.assertIs(validate_story(story), story)
@@ -213,6 +223,10 @@ class StoryTests(unittest.TestCase):
             self.assertNotIn('OPENAI_API_KEY', options['env'])
             self.assertNotIn('SHORTS_PIXABAY_API_KEY', options['env'])
             destination = Path(command[command.index('--output-last-message') + 1])
+            schema_path = Path(command[command.index('--output-schema') + 1])
+            self.assertEqual(schema_path.parent, destination.parent)
+            schema = json.loads(schema_path.read_text(encoding='utf-8'))
+            self.assertNotIn('youtube_visibility', schema['properties'])
             destination.write_text(json.dumps(planned_story_fixture(), ensure_ascii=False), encoding='utf-8')
             event = {'type': 'item.completed', 'item': {'type': 'web_search', 'query': SOURCE}}
             return subprocess.CompletedProcess(command, 0, json.dumps(event), '')
@@ -222,7 +236,7 @@ class StoryTests(unittest.TestCase):
             os.environ, {'OPENAI_API_KEY': 'dummy', 'SHORTS_PIXABAY_API_KEY': 'dummy'}
         ):
             result = build_story(ITEM, Path(temporary), feedback='한국어 표현을 간결하게', previous=previous)
-        self.assertEqual(result, planned_story_fixture())
+        self.assertEqual(result, {**planned_story_fixture(), 'youtube_visibility': 'public'})
 
     @patch('shorts_agent.editorial._codex_prefix', return_value=['codex.exe'])
     @patch('shorts_agent.editorial.subprocess.run')

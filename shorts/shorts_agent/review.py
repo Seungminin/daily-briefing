@@ -10,8 +10,12 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
+from .github_queue import story_visibility
+
 
 LOG = logging.getLogger('shorts.review')
+APPROVAL_ACTIONS = {'shorts_approve':'private', 'shorts_approve_public':'public'}
+VISIBILITY_LABELS = {'private':'비공개', 'public':'공개'}
 
 
 def text(value):
@@ -33,12 +37,12 @@ def source_link(url):
     return f'<{url.replace("&", "&amp;")}|논문 원문>'
 
 
-def blocks(job, story, permalink, request):
+def blocks(job, story, permalink, request, visibility):
     key = f"{job['video_id']}:{job['version']}"
     youtube_details = []
     if 'youtube' in story:
         from .youtube_upload import upload_metadata
-        description = upload_metadata(story)['snippet']['description']
+        description = upload_metadata({**story, 'visibility':visibility})['snippet']['description']
         youtube_details = [
             {'type': 'section', 'text': text(description[start:start + 2900])}
             for start in range(0, len(description), 2900)
@@ -51,7 +55,8 @@ def blocks(job, story, permalink, request):
         )}},
         *youtube_details,
         {'type':'actions', 'elements':[
-            {'type':'button','action_id':'shorts_approve','text':text('비공개 업로드 승인'),
+            {'type':'button','action_id':'shorts_approve_public' if visibility == 'public' else 'shorts_approve',
+             'text':text(f'{VISIBILITY_LABELS[visibility]} 업로드 승인'),
              'style':'primary','value':key},
             {'type':'button','action_id':'shorts_reject','text':text('거절 / 수정'),
              'style':'danger','value':key},
@@ -82,7 +87,8 @@ class Review:
         self.approvers = frozenset(approvers)
         self.app_token = app_token
         self.app = app if app is not None else App(client=WebClient(token=bot_token, retry_handlers=[]))
-        self.app.action('shorts_approve')(self.approve)
+        for action_id in APPROVAL_ACTIONS:
+            self.app.action(action_id)(self.approve)
         self.app.action('shorts_reject')(self.reject)
         self.app.view('shorts_rejection')(self.submit)
 
@@ -100,10 +106,12 @@ class Review:
             return
         video_id, version = action_key(action.get('value'))
         message_ts = (body.get('message') or {}).get('ts')
-        if not message_ts:
+        visibility = APPROVAL_ACTIONS.get(action.get('action_id', 'shorts_approve'))
+        if not message_ts or visibility is None:
             return
-        queued = self.queue.act(video_id, version, 'approve', body['user']['id'], message_ts=message_ts)
-        respond(text='비공개 업로드를 요청했습니다.' if queued else '이미 처리됐거나 이전 버전입니다.',
+        queued = self.queue.act(video_id, version, 'approve', body['user']['id'], message_ts=message_ts,
+                                visibility=visibility)
+        respond(text=f'{VISIBILITY_LABELS[visibility]} 업로드를 요청했습니다.' if queued else '이미 처리됐거나 이전 버전입니다.',
                 response_type='ephemeral')
 
     def reject(self, ack, body, action, client, respond):
@@ -178,16 +186,17 @@ class Review:
     def send_preview(self, job, story, video):
         client = self.app.client
         title = story['title'][:150]
+        visibility = story_visibility(story)
         uploaded = client.files_upload_v2(file=str(video), filename=f"shorts-v{job['version']}.mp4",
                                           title=title, channel=self.channel)
         file = uploaded['files'][0]
-        self.queue.preview_uploaded(job, file['id'])
+        self.queue.preview_uploaded(job, file['id'], visibility=visibility)
         if not file.get('permalink'):
             file = client.files_info(file=file['id'])['file']
         label = '수정 영상 재검수 요청' if job['version'] > 1 else '새 영상 검수 요청'
         request = f'{self.mentions} {label}'
         message = client.chat_postMessage(channel=self.channel, text=f'{request} · {escape(title, quote=False)}',
-                                          blocks=blocks(job, story, file['permalink'], request),
+                                          blocks=blocks(job, story, file['permalink'], request, visibility),
                                           unfurl_links=False, unfurl_media=False)
         return file['id'], message['ts']
 

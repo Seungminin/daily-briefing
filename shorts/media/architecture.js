@@ -151,7 +151,7 @@ export function buildArchitecture(canvas, labels) {
     }
   }
 
-  function draw(time, cue) {
+  function draw(time, cue, states) {
     if (edgeTags.length && !positionedTags && document.fonts.status === 'loaded') placeEdgeTags();
     context.clearRect(0, 0, width, height);
     context.lineJoin = 'round';
@@ -165,14 +165,24 @@ export function buildArchitecture(canvas, labels) {
       if (!start || !end) continue;
       const curve = edgeCurve(from, to);
       const [p0, middle, p1] = curve;
-      const currentLink = !plan || active === to || active === from;
+      const currentLink = plan ? Boolean(states?.[from]?.focus || states?.[to]?.focus) : true;
       context.beginPath();
       context.moveTo(p0[0], p0[1]);
       if (plan) context.quadraticCurveTo(middle[0], middle[1], p1[0], p1[1]);
       else context.lineTo(p1[0], p1[1]);
       context.lineWidth = 4;
-      context.strokeStyle = plan ? (currentLink ? accent : surfaceTones[2]) : '#6c9fae';
+      context.strokeStyle = plan ? surfaceTones[2] : '#6c9fae';
       context.stroke();
+      const trace = Math.max(states?.[from]?.trace ?? 0, states?.[to]?.trace ?? 0);
+      if (plan && trace > 0) {
+        const [x, y] = curvePoint(curve, trace);
+        context.beginPath();
+        context.moveTo(p0[0], p0[1]);
+        context.quadraticCurveTo(p0[0] + (middle[0] - p0[0]) * trace,
+          p0[1] + (middle[1] - p0[1]) * trace, x, y);
+        context.strokeStyle = accent;
+        context.stroke();
+      }
       if (plan) {
         const [tipX, tipY] = curvePoint(curve, 0.71);
         const [tailX, tailY] = curvePoint(curve, 0.68);
@@ -181,12 +191,13 @@ export function buildArchitecture(canvas, labels) {
         context.moveTo(tipX - 14 * Math.cos(angle - 0.48), tipY - 14 * Math.sin(angle - 0.48));
         context.lineTo(tipX, tipY);
         context.lineTo(tipX - 14 * Math.cos(angle + 0.48), tipY - 14 * Math.sin(angle + 0.48));
+        context.strokeStyle = currentLink && trace >= 0.71 ? accent : surfaceTones[2];
         context.stroke();
+        continue;
       }
-      if (!currentLink) continue;
       const phase = (time * 0.65 + to * 0.23) % 1;
-      const [x, y] = plan ? curvePoint(curve, phase)
-        : [p0[0] + (p1[0] - p0[0]) * phase, p0[1] + (p1[1] - p0[1]) * phase];
+      const x = p0[0] + (p1[0] - p0[0]) * phase;
+      const y = p0[1] + (p1[1] - p0[1]) * phase;
       context.beginPath();
       context.arc(x, y, 6, 0, Math.PI * 2);
       context.fillStyle = accent;
@@ -194,10 +205,14 @@ export function buildArchitecture(canvas, labels) {
     }
 
     stations.forEach(({ group, x, z, label, pieces }, index) => {
-      const emphasis = index === active;
-      const bob = !plan || emphasis ? Math.sin(time * 2.6 + index * 0.8) * 0.1 : 0;
-      if (plan) label.classList.toggle('mechanism-active', emphasis);
-      group.rotation.y = 0.34 + Math.sin(time * 1.15 + index * 0.55) * 0.15;
+      const emphasis = plan ? Boolean(states?.[index]?.focus) : index === active;
+      const entry = states?.[index]?.entry ?? 1;
+      const bob = plan ? -(1 - entry) * 0.16 : Math.sin(time * 2.6 + index * 0.8) * 0.1;
+      if (plan) {
+        label.classList.toggle('mechanism-active', emphasis);
+        label.style.opacity = String(0.28 + 0.72 * entry);
+      }
+      group.rotation.y = plan ? 0.34 + (1 - entry) * 0.17 : 0.34 + Math.sin(time * 1.15 + index * 0.55) * 0.15;
       group.position.set(x, 0, z);
       group.updateMatrixWorld();
       const layers = pieces ? [[platforms, 0.01], ...pieces.map(([geometry, height]) => [geometry, height + bob])]
@@ -214,14 +229,18 @@ export function buildArchitecture(canvas, labels) {
           const depth = points.reduce((sum, point) => sum + point[2], 0) / 4;
           const faceTone = plan ? surfaceTones[a / 4] : tone;
           const fill = emphasis && geometry !== platforms && a === 8 ? accent : faceTone;
-          surfaces.push({ points, depth, fill, stroke: emphasis ? accent : plan ? surfaceTones[2] : '#73a2af' });
+          surfaces.push({ points, depth, fill, stroke: emphasis ? accent : plan ? surfaceTones[2] : '#73a2af', entry });
         }
       }
     });
 
     context.lineWidth = 2;
     surfaces.sort((a, b) => b.depth - a.depth);
-    for (const { points, fill, stroke } of surfaces) polygon(context, points, fill, stroke);
+    for (const { points, fill, stroke, entry } of surfaces) {
+      context.globalAlpha = 0.28 + 0.72 * entry;
+      polygon(context, points, fill, stroke);
+    }
+    context.globalAlpha = 1;
   }
 
   return { replace, draw };

@@ -8,7 +8,7 @@ from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from .github_queue import (Approval, GitHub, GitHubQueue, QueueError, json_bytes, read_object,
-                           request, required_config)
+                           request, require_visibility, required_config)
 
 
 def youtube_id(value):
@@ -75,7 +75,7 @@ def upload_metadata(manifest):
     if (not isinstance(title, str) or not title.strip() or len(title) > 100
             or not isinstance(source, str) or not source.startswith(("https://", "http://"))):
         raise QueueError("The approved YouTube metadata is invalid.")
-    status = {"privacyStatus": "private"}
+    status = {"privacyStatus": require_visibility(manifest.get('visibility', 'private'))}
     if "youtube" in manifest:
         description = _structured_description(manifest["youtube"], source)
         status["containsSyntheticMedia"] = True
@@ -112,11 +112,12 @@ class YouTube:
 
     def upload(self, manifest, media, token):
         authorization = {"Authorization": f"Bearer {token}"}
+        metadata = upload_metadata(manifest)
         _, headers = request(
             "POST", "https://www.googleapis.com/upload/youtube/v3/videos?part=snippet,status&uploadType=resumable",
             service="YouTube", headers={**authorization, "Content-Type": "application/json; charset=UTF-8",
                                        "X-Upload-Content-Length": str(len(media)), "X-Upload-Content-Type": "video/mp4"},
-            body=json_bytes(upload_metadata(manifest)), limit=64 * 1024,
+            body=json_bytes(metadata), limit=64 * 1024,
         )
         location = headers.get("Location", "")
         parsed = urlsplit(location)
@@ -128,8 +129,9 @@ class YouTube:
             headers={**authorization, "Content-Type": "video/mp4", "Content-Length": str(len(media))},
         )
         result = read_object(data, "YouTube")
-        if not isinstance(result.get("status"), dict) or result["status"].get("privacyStatus") != "private":
-            raise QueueError("YouTube did not confirm private visibility.")
+        intended = metadata['status']['privacyStatus']
+        if not isinstance(result.get("status"), dict) or result["status"].get("privacyStatus") != intended:
+            raise QueueError(f"YouTube did not confirm {intended} visibility.")
         return youtube_id(result.get("id"))
 
 
@@ -140,11 +142,12 @@ class SlackNotifier:
         self.token = token
         self.channel = channel
 
-    def __call__(self, link):
+    def __call__(self, link, visibility):
+        label = '공개' if require_visibility(visibility) == 'public' else '비공개'
         data, _ = request(
             "POST", "https://slack.com/api/chat.postMessage", service="Slack", limit=256 * 1024,
             headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json; charset=utf-8"},
-            body=json_bytes({"channel": self.channel, "text": f"YouTube 비공개 업로드 완료 · <{link}|영상 열기>",
+            body=json_bytes({"channel": self.channel, "text": f"YouTube {label} 업로드 완료 · <{link}|영상 열기>",
                              "unfurl_links": False, "unfurl_media": False}),
         )
         result = read_object(data, "Slack")
@@ -157,7 +160,7 @@ class SlackNotifier:
 def approved_state(queue, approval):
     state = queue.state(approval.video_id)
     if not approval.matches(state.manifest) or state.manifest.get("status") != "approved":
-        raise QueueError("Workflow inputs do not match the latest approved video ID, version, hash and status.")
+        raise QueueError("Workflow inputs do not match the latest approved video ID, version, hash, status and visibility.")
     if state.receipt is not None and not approval.matches(state.receipt):
         raise QueueError("There is already an upload receipt for a different approval of this video.")
     return state
@@ -204,7 +207,7 @@ def process_upload(queue, approval, youtube, notify):
         notifying = {**receipt, "status": "notifying", "notification_attempt_id": uuid4().hex}
         change_receipt(queue, approval, receipt, notifying)
         try:
-            notify(f"https://www.youtube.com/watch?v={result}")
+            notify(f"https://www.youtube.com/watch?v={result}", approval.visibility)
         except SlackRejected:
             change_receipt(queue, approval, notifying, receipt)
             raise
@@ -219,7 +222,8 @@ def main(environ=None):
         if not re.fullmatch(r"[1-9][0-9]{0,8}", version):
             raise QueueError("Invalid workflow approval version.")
         approval = Approval(required_config(environ, "SHORTS_UPLOAD_VIDEO_ID"), int(version),
-                            required_config(environ, "SHORTS_UPLOAD_SHA256"))
+                            required_config(environ, "SHORTS_UPLOAD_SHA256"),
+                            environ.get('SHORTS_UPLOAD_VISIBILITY') or 'private')
         queue = GitHubQueue(GitHub(required_config(environ, "SHORTS_QUEUE_TOKEN")),
                             required_config(environ, "GITHUB_REPOSITORY"),
                             environ.get("SHORTS_QUEUE_BRANCH") or "video-queue")
@@ -232,7 +236,7 @@ def main(environ=None):
     except QueueError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    print("Private Shorts upload recorded and Slack notified.")
+    print("Shorts upload recorded and Slack notified.")
     return 0
 
 

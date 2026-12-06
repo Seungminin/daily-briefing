@@ -25,6 +25,30 @@ class ReviewPipelineTests(unittest.TestCase):
         self.body = {'user':{'id':'U1'},'team':{'id':'T1'},'channel':{'id':'C1'},
                      'message':{'ts':'123.456'},'trigger_id':'TRIGGER'}
 
+    def test_public_review_uses_an_explicit_approval_action(self):
+        self.queue.add([ITEM])
+        self.queue.rendered(self.queue.claim(), '0' * 64)
+        job = self.queue.claim()
+        api = self.mock_app.client
+        api.files_upload_v2.return_value = {'files':[{'id':'F1','permalink':'https://slack.test/file'}]}
+        api.chat_postMessage.return_value = {'ts':'123.456'}
+        file_id, ts = self.review.send_preview(job, {**STORY, 'youtube_visibility':'public'}, self.root / 'video.mp4')
+        self.queue.reviewed(job, file_id, ts)
+
+        button = api.chat_postMessage.call_args.kwargs['blocks'][-1]['elements'][0]
+        self.assertEqual((button['action_id'], button['text']['text']), ('shorts_approve_public', '공개 업로드 승인'))
+        for reason, body, action in (
+            ('private action', self.body, {**button, 'action_id':'shorts_approve'}),
+            ('different message', {**self.body, 'message':{'ts':'123.777'}}, button),
+        ):
+            with self.subTest(reason=reason):
+                self.review.approve(Mock(), body, action, Mock())
+                self.assertIsNone(self.queue.claim())
+        respond = Mock()
+        self.review.approve(Mock(), self.body, button, respond)
+        self.assertEqual(self.queue.claim()['approved_visibility'], 'public')
+        self.assertEqual(respond.call_args.kwargs['text'], '공개 업로드를 요청했습니다.')
+
     def test_morning_intake_and_approval_route_latest_version(self):
         book = self.root / 'research.xlsx'
         daily = self.root / 'research_json' / '2026-12-04.json'
