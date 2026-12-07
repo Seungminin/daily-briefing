@@ -1,0 +1,15 @@
+{
+  "bgm": {
+    "kind": "bgm",
+    "credit": "Tech Live — Kevin MacLeod (Incompetech, CC BY 4.0; excerpt, fades and level changes)",
+    "url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1700030",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "file": "tech-live.mp3"
+  },
+  "sfx": {
+    "kind": "sfx",
+    "credit": "승테크랩 — original synthesized sound effects (CC0 1.0)",
+    "url": "https://github.com/Seungminin/daily-briefing",
+    "license_url": "https://creativecommons.org/publicdomain/zero/1.0/"
+  }
+}

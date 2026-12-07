@@ -315,7 +315,10 @@ def _validate_creative_story(story, *, require_signoff=False, require_magazine=F
     evidence = _check_evidence(story['evidence'], _paper_key(story['source_url'], 'primary paper'))
     _validate_youtube(story, evidence)
     creative = story['creative']
-    _require_fields(creative, 'concept html css javascript', 'creative composition')
+    fields = 'concept html css javascript'
+    if isinstance(creative, dict) and 'sound' in creative:
+        fields += ' sound'
+    _require_fields(creative, fields, 'creative composition')
     for field in ('concept', 'html', 'javascript'):
         _text(creative[field], field)
     if not isinstance(creative['css'], str):
@@ -360,7 +363,9 @@ def _validate_creative_story(story, *, require_signoff=False, require_magazine=F
     if require_signoff and not re.fullmatch(r'지금까지[,]?\s+.+\s+(?:논문|기술)이었습니다[.!。]?', last_line):
         raise ValueError('End the narration with a short 지금까지 … 논문이었습니다 or 지금까지 … 기술이었습니다.')
     from .creative import validate_sources
+    from .sound_design import validate_events
     validate_sources(creative, ids, require_magazine=require_magazine)
+    validate_events(creative.get('sound', []), scenes)
     return story
 
 

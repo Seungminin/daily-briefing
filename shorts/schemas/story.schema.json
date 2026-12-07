@@ -137,7 +137,8 @@
         "concept",
         "html",
         "css",
-        "javascript"
+        "javascript",
+        "sound"
       ],
       "properties": {
         "concept": {
@@ -151,6 +152,21 @@
         },
         "javascript": {
           "type": "string"
+        },
+        "sound": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "scene", "phrase", "offset", "kind"],
+            "properties": {
+              "id": {"type": "string"},
+              "scene": {"type": "string"},
+              "phrase": {"type": ["string", "null"]},
+              "offset": {"type": "number"},
+              "kind": {"type": "string", "enum": ["whoosh", "pop", "click", "impact", "digital"]}
+            }
+          }
         }
       }
     },

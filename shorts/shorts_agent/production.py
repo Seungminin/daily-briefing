@@ -533,6 +533,7 @@ def produce(story: dict, directory: Path) -> Path:
         validate_story(story)
     if original:
         from .creative import media_sources, prepare
+        from .sound_design import mix, resolve_events
     elif "title_lines" in story:
         scenes = [*scenes, {"kind": "source", "heading": "논문 원문",
                            "narration": "논문 원문은 영상 설명에서 확인하세요.",
@@ -575,10 +576,15 @@ def produce(story: dict, directory: Path) -> Path:
           "-filter_threads", "1", "-i", str(raw_audio), *audio_args, "-threads", "1",
           "-c:a", "pcm_s16le", str(narration)], log=directory / "narration.log", timeout=90, env=env)
     raw_audio.unlink()
-    shutil.copyfile(narration, composition / "narration.wav")
     if original and any(scene["speech"] for scene in scenes):
         from .caption_alignment import refine
         refine(timeline, narration, ffmpeg, CACHE_DIR, env)
+    composition_audio = composition / "narration.wav"
+    if original:
+        timeline["sound_events"] = resolve_events(story["creative"].get("sound", []), timeline, FPS)
+        audio_sources = mix(narration, composition_audio, timeline["sound_events"], ffmpeg, env)
+    else:
+        shutil.copyfile(narration, composition_audio)
     write_captions(timeline, directory / "captions.vtt")
     (directory / "timing.json").write_text(json.dumps(timeline, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if original:
@@ -622,7 +628,7 @@ def produce(story: dict, directory: Path) -> Path:
         (directory / "visual-review.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
                                                     encoding="utf-8")
     if original:
-        sources = media_sources(report["assets"])
+        sources = media_sources(report["assets"]) + audio_sources
         (directory / "media-sources.json").write_text(json.dumps(sources, ensure_ascii=False, indent=2) + "\n",
                                                      encoding="utf-8")
     (directory / "ffprobe.json").write_text(json.dumps(probe, indent=2) + "\n", encoding="utf-8")

@@ -223,7 +223,7 @@ def prepare(story, timeline, composition):
     screen_assets = {key: {field: asset[field] for field in ('kind', 'path', 'duration') if field in asset}
                      for key, asset in assets.items()}
     data = json.dumps({'duration': duration, 'scenes': timeline['scenes'], 'assets': screen_assets,
-                       'title': story['title']}, ensure_ascii=False)
+                       'soundEvents': timeline.get('sound_events', []), 'title': story['title']}, ensure_ascii=False)
     runtime = f"""import {{draw}} from './film.js';
 const film = {data};
 film.root = document.querySelector('#film');
