@@ -121,8 +121,10 @@ def scan(queue, review, workbook, current):
         return True
     if items is None and current.time() < RESEARCH_DEADLINE:
         return False
-    if not queue.claim_empty_day(key):
+    if items == [] and not queue.claim_empty_day(key):
         return False
+    if not queue.claim_intake_notice(key):
+        return items == []
     LOG.info('Drive %s has %s', key, 'no usable daily JSON' if items is None else 'no papers')
     try:
         review.send_empty_day(key, missing=items is None)

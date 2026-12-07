@@ -32,6 +32,7 @@ class Queue:
                     PRIMARY KEY(video_id, version)
                 );
                 CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS intake_notices (day TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS revision_cards (
                     video_id TEXT NOT NULL, version INTEGER NOT NULL,
                     PRIMARY KEY (video_id, version)
@@ -58,6 +59,10 @@ class Queue:
     def claim_empty_day(self, day):
         with self.connect() as db:
             return db.execute('INSERT OR IGNORE INTO days VALUES (?)', (day,)).rowcount == 1
+
+    def claim_intake_notice(self, day):
+        with self.connect() as db:
+            return db.execute('INSERT OR IGNORE INTO intake_notices VALUES (?)', (day,)).rowcount == 1
 
     def add(self, items, day=None):
         with self.connect() as db:

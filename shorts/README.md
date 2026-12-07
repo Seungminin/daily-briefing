@@ -43,7 +43,7 @@ Set-Location shorts
 3. Google Cloud Console에서 YouTube Data API v3를 켠다. Google Auth Platform에서 동의 화면과 시청자 설정을 완료하고 YouTube 채널 계정을 허용한다. **Desktop app** OAuth 클라이언트를 만든 뒤 다운로드한 JSON을 `%LOCALAPPDATA%\AI-Research-Shorts\secrets\youtube-oauth-client.json`에 보관한다. [Google 데스크톱 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app)
 4. `shorts` 폴더에서 `.\.venv\Scripts\python.exe -m pip install google-auth-oauthlib==1.5.0`을 한 번 실행하고, `.\.venv\Scripts\python.exe -B -m shorts_agent.youtube_oauth`를 실행한다. 열린 브라우저에서 업로드할 YouTube 채널을 관리하는 계정으로 로그인하고 업로드 권한을 승인한다. 같은 비공개 폴더의 `youtube-upload.env`에 GitHub Secrets에 넣을 세 값이 저장된다. 외부 앱의 동의 화면이 Testing 상태면 YouTube 범위의 Refresh Token은 7일 후 만료된다. [Google OAuth 토큰 수명](https://developers.google.com/identity/protocols/oauth2#expiration)
 5. 비공개 업로드 저장소의 **Settings → Secrets and variables → Actions**에서 Repository Secrets `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`, `SHORTS_SLACK_BOT_TOKEN`을 등록한다. Repository Variables에는 `SHORTS_SLACK_CHANNEL_ID`를 넣는다. `SHORTS_QUEUE_BRANCH`는 기본값 `video-queue`를 바꿀 때만 설정한다. 서버 `.env`에도 같은 브랜치명을 사용한다. [GitHub Actions Secrets](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions)
-6. 새 제작본과 수정본은 Slack의 **공개 업로드 승인**을 받은 뒤 YouTube에 공개한다. 비공개로 승인된 기존 버전은 해당 범위로 업로드한다. `workflow_dispatch` 작업은 비공개 큐에서 승인 범위, 최신 버전, MP4의 SHA-256을 다시 확인하고 YouTube에서 공개 상태가 일치할 때 완료 링크를 보낸다. 설명은 첫 줄의 `#논문한컷 #연구쇼츠 #Shorts`, 한 문장 요약, 논문·저자·소속·발표일·원문, 결과 3~4줄, 한계, AI 고지 두 줄, 주제 태그 최대 두 개 순이다. 큐의 `research-shorts/<video_id>/receipt.json`이 `uploading`에 남으면 YouTube Studio에서 업로드 여부를 먼저 대조한다. `uploaded`에서 재실행하면 Slack 알림만 처리한다. `notifying`에 남으면 Slack 채널 이력을 확인한다. [YouTube `videos.insert`](https://developers.google.com/youtube/v3/docs/videos/insert)
+6. 정기 제작본과 수정본은 Slack의 **공개 업로드 승인**을 받은 뒤 YouTube에 공개한다. 비공개로 승인된 기존 버전은 해당 범위로 업로드한다. `workflow_dispatch` 작업은 비공개 큐에서 승인 범위, 최신 버전, MP4의 SHA-256을 다시 확인하고 YouTube에서 공개 상태가 일치할 때 완료 링크를 보낸다. 설명란의 원문 링크 아래에 연구의 질문, 접근법, 결과의 의미를 자연스러운 문단으로 쓰고 한계, 소재 출처, AI 고지, 주제 태그를 덧붙인다. 큐의 `research-shorts/<video_id>/receipt.json`이 `uploading`에 남으면 YouTube Studio에서 업로드 여부를 먼저 대조한다. `uploaded`에서 재실행하면 Slack 알림만 처리한다. `notifying`에 남으면 Slack 채널 이력을 확인한다. [YouTube `videos.insert`](https://developers.google.com/youtube/v3/docs/videos/insert)
 
 ## 상시 실행과 점검
 
@@ -53,7 +53,7 @@ Slack과 GitHub 환경 준비 및 샘플 확인이 끝난 뒤 저장소 루트�
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File shorts/windows/Register-ShortsTask.ps1 -Enable
 ```
 
-`AI-Research-Shorts` 작업은 Windows 로그인 시 아침 JSON 확인과 Slack Socket Mode를 시작하고 한 인스턴스만 허용한다. Slack은 언제든 검수 요청을 받을 수 있도록 연결을 유지한다. 기존 Drive 가상 드라이브를 읽을 수 있도록 Windows 로그인과 Drive 앱 실행을 유지한다. `shorts/runtime/service.log`에 수집과 작업 상태가 남는다. 사람 검수 전의 영상은 대기한다. 승인 후 처리에 실패했을 때는 `shorts/runtime/state.sqlite3`의 작업 상태와 GitHub Actions 실행을 확인한다.
+`AI-Research-Shorts` 작업은 Windows 로그인 시와 매일 오전 08:30에 서비스 시작을 시도하고 한 인스턴스만 허용한다. 당일 JSON이 늦어지면 09:00 이후 누락 알림을 한 번 보내고 같은 날 들어오는 JSON을 계속 확인한다. Slack은 언제든 검수 요청을 받을 수 있도록 연결을 유지한다. 기존 Drive 가상 드라이브를 읽을 수 있도록 Windows 로그인과 Drive 앱 실행을 유지한다. `shorts/runtime/service.log`에 수집과 작업 상태가 남는다. 사람 검수 전의 영상은 대기한다. 승인 후 처리에 실패했을 때는 `shorts/runtime/state.sqlite3`의 작업 상태와 GitHub Actions 실행을 확인한다.
 
 비공개 연동 시험에서는 첫 영상의 수정 요청과 재검수, 별도 영상의 제작 취소, 현재 버전 승인과 비공개 YouTube 등록, Slack 완료 링크의 순서로 확인한다. 같은 버튼을 반복해도 승인이나 YouTube 등록은 한 번만 진행된다.
 

@@ -1,0 +1,96 @@
+@font-face {
+  font-family: "Pretendard";
+  src: url("./Pretendard-SemiBold.woff2") format("woff2");
+  font-weight: 600;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Pretendard";
+  src: url("./Pretendard-Bold.otf") format("opentype");
+  font-weight: 700;
+  font-display: block;
+}
+
+[data-shorts-layout] {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  isolation: isolate;
+  background: #fff;
+  color: #101010;
+  font-family: "Pretendard", sans-serif;
+  font-style: normal;
+  word-break: keep-all;
+}
+
+[data-shorts-brand] {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 9%;
+  display: grid;
+  place-items: center;
+  background: #fce8ae;
+  color: #111421;
+  font-size: 74px;
+  font-weight: 600;
+}
+
+[data-shorts-main] {
+  position: absolute;
+  inset: 30% 0 17%;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+[data-shorts-title] {
+  position: absolute;
+  inset: 9% 0 70%;
+  margin: 0;
+  padding: 12px 55px;
+  box-sizing: border-box;
+  display: grid;
+  align-content: center;
+  text-wrap: balance;
+  text-align: center;
+  font-size: 96px;
+  line-height: 1.15;
+  font-weight: 700;
+  letter-spacing: -.035em;
+  font-style: normal;
+  text-shadow: none;
+  color: #101010;
+  background: #fff;
+}
+
+[data-shorts-emphasis] {
+  color: #1763b5;
+}
+
+[data-shorts-caption] {
+  position: absolute;
+  inset: 83% 0 0;
+  padding: 0 45px;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  background: #fff;
+  pointer-events: none;
+}
+
+[data-shorts-caption] > span {
+  display: block;
+  padding: 25px 42px;
+  background: #064e3b;
+  color: #fff;
+  border-radius: 40px;
+  font-size: 67px;
+  line-height: 1.23;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+}
+
+[data-shorts-caption] > span[hidden] {
+  display: none;
+}

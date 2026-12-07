@@ -297,7 +297,10 @@ def creative_story_fixture():
         'source_url': story['source_url'],
         'evidence': story['evidence'],
         'youtube': story['youtube'],
-        'creative': {'concept': '끊기지 않는 카메라', 'html': '<h1>연구</h1>', 'css': '',
+        'creative': {'concept': '끊기지 않는 카메라',
+                     'html': '<article data-shorts-layout><h1 data-shorts-title>연구'
+                             '<span data-shorts-emphasis>결과</span></h1><section data-shorts-main></section>'
+                             '<div data-shorts-caption><span></span></div></article>', 'css': '',
                      'javascript': 'export function draw() {}'},
         'scenes': [{'kind': 'continuous', 'source_refs': [scene['source_ref']], 'hold': 4,
                     'speech': [{'text': '14.83%였어요.', 'spoken': '십사 점 팔삼 퍼센트였어요.'},

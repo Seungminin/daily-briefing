@@ -54,6 +54,7 @@
         "affiliation",
         "published_date",
         "findings",
+        "discussion",
         "limitation",
         "topic_hashtags"
       ],
@@ -90,6 +91,18 @@
               "source_ref": {
                 "type": "string"
               }
+            }
+          }
+        },
+        "discussion": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["text", "source_refs"],
+            "properties": {
+              "text": {"type": "string"},
+              "source_refs": {"type": "array", "items": {"type": "string"}}
             }
           }
         },

@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import shutil
 import textwrap
 import wave
 from html.parser import HTMLParser
@@ -13,6 +14,10 @@ from html.parser import HTMLParser
 from . import production
 from .intake import canonical_paper_key
 from .pixabay import resolve_stock
+
+
+MAGAZINE_ROLES = {'data-shorts-layout', 'data-shorts-title', 'data-shorts-emphasis',
+                  'data-shorts-main', 'data-shorts-caption'}
 
 
 def _local_asset(value):
@@ -40,6 +45,7 @@ class _CompositionMarkup(HTMLParser):
         self.markup = markup
         self.offsets = [0, *(match.end() for match in re.finditer('\n', markup))]
         self.videos = []
+        self.frame_roles = set()
         self.feed(markup)
         self.close()
 
@@ -47,6 +53,7 @@ class _CompositionMarkup(HTMLParser):
         if tag in {'script', 'style', 'link', 'base', 'iframe', 'object', 'embed', 'form', 'meta'}:
             raise ValueError(f'Put authored {tag} behavior in the local composition files')
         attrs = dict(attributes)
+        self.frame_roles.update(MAGAZINE_ROLES.intersection(attrs))
         for name, value in attributes:
             if name.startswith('on') or name in {'srcset', 'imagesrcset', 'ping', 'srcdoc', 'data-composition-src'}:
                 raise ValueError(f'Unsupported authored HTML attribute: {name}')
@@ -94,9 +101,12 @@ class _CompositionMarkup(HTMLParser):
         return markup
 
 
-def validate_sources(creative, segment_ids):
+def validate_sources(creative, segment_ids, *, require_magazine=False):
     _validate_css(creative['css'])
     markup = _CompositionMarkup(creative['html'])
+    if require_magazine and not MAGAZINE_ROLES <= markup.frame_roles:
+        missing = ', '.join(sorted(MAGAZINE_ROLES - markup.frame_roles))
+        raise ValueError(f'The magazine composition is missing layout roles: {missing}')
     if any(name not in segment_ids for _, _, name, _ in markup.videos):
         raise ValueError('A stock video token refers to an unknown segment')
 
@@ -120,31 +130,33 @@ def synthesize(scenes, output, tts):
 
         for scene in scenes:
             start, cues, utterances = position / rate, [], []
-            for index, line in enumerate(scene['speech']):
+            if scene['speech']:
                 if voice is None:
                     voice = tts.get_voice_style('M1')
-                if index:
-                    pause(production.SENTENCE_GAP)
-                spoken = line.get('spoken') or line['text']
-                audio, _ = tts.synthesize(spoken, voice, total_steps=10, speed=1.08, lang='ko')
+                spoken = ' '.join(line.get('spoken') or line['text'] for line in scene['speech'])
+                audio, _ = tts.synthesize(spoken, voice, total_steps=10, speed=1.25, lang='ko',
+                                          max_chunk_length=len(spoken), silence_duration=0.0)
                 audio = np.asarray(audio, dtype=np.float32).reshape(-1)
                 if not audio.size or not np.isfinite(audio).all() or np.max(np.abs(audio)) < .001:
                     raise production.MediaError(f"Supertonic returned invalid speech for {scene['kind']}.")
                 audio = production._trim_utterance(audio)
-                cue_start = position / rate
                 wav.writeframesraw((audio.clip(-1, 1) * 32767).astype('<i2').tobytes())
                 position += len(audio)
-                text = ' '.join(line['text'].split())
-                parts = textwrap.wrap(text, width=16, break_long_words=False, break_on_hyphens=False)
-                if any(len(part) > 16 for part in parts):
-                    raise production.NarrationTimingError(
-                        f"An unbroken caption token exceeds 16 characters in {scene['kind']}. "
-                        "Use a shorter display label or put spaces at natural word boundaries."
-                    )
-                timing = production.caption_boundaries(spoken, audio, len(parts), phrases=parts)
-                cues.extend({'text': part, 'start': cue_start + first, 'end': cue_start + last}
+                parts, weights, ranges = [], [], []
+                for line in scene['speech']:
+                    text = ' '.join(line['text'].split())
+                    chunks = textwrap.wrap(text, width=16, break_long_words=False, break_on_hyphens=False)
+                    counts = [sum(char.isalnum() for char in chunk) or 1 for chunk in chunks]
+                    spoken_count = sum(char.isalnum() for char in (line.get('spoken') or text)) or 1
+                    weights.extend(count * spoken_count / sum(counts) for count in counts)
+                    first = len(parts)
+                    parts.extend(chunks)
+                    ranges.append((text, first, len(parts)))
+                timing = production.caption_boundaries(spoken, audio, len(parts), weights=weights)
+                cues.extend({'text': part, 'start': start + first, 'end': start + last}
                             for part, first, last in zip(parts, timing, timing[1:]))
-                utterances.append({'text': text, 'start': cue_start, 'end': position / rate})
+                utterances.extend({'text': text, 'start': start + timing[first], 'end': start + timing[last]}
+                                  for text, first, last in ranges)
             pause(scene['hold'])
             segment = {'kind': scene['kind'], 'start': start, 'end': position / rate, 'cues': cues}
             if utterances:
@@ -170,6 +182,10 @@ def synthesize(scenes, output, tts):
 
 def prepare(story, timeline, composition):
     production._copy_composition_libraries(composition)
+    shutil.copyfile(production.MEDIA_DIR / 'shorts-layout.css', composition / 'shorts-layout.css')
+    fonts = production.MEDIA_DIR.parents[1] / 'assets' / 'fonts'
+    for filename in ('Pretendard-SemiBold.woff2', 'Pretendard-Bold.otf'):
+        shutil.copyfile(fonts / filename, composition / filename)
     paper = canonical_paper_key(story['source_url'])
     key = os.environ.get('SHORTS_PIXABAY_API_KEY', '').strip()
     assets = resolve_stock(story['scenes'], composition, production.CACHE_DIR / 'pixabay',
@@ -187,6 +203,7 @@ def prepare(story, timeline, composition):
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>{title}</title>
   <link rel="stylesheet" href="./font.css">
+  <link rel="stylesheet" href="./shorts-layout.css">
   <link rel="stylesheet" href="./film.css">
 </head>
 <body>
@@ -205,15 +222,46 @@ def prepare(story, timeline, composition):
     (composition / 'film.js').write_text(source['javascript'], encoding='utf-8')
     screen_assets = {key: {field: asset[field] for field in ('kind', 'path', 'duration') if field in asset}
                      for key, asset in assets.items()}
-    data = json.dumps({'duration': duration, 'scenes': timeline['scenes'], 'assets': screen_assets}, ensure_ascii=False)
+    data = json.dumps({'duration': duration, 'scenes': timeline['scenes'], 'assets': screen_assets,
+                       'title': story['title']}, ensure_ascii=False)
     runtime = f"""import {{draw}} from './film.js';
 const film = {data};
 film.root = document.querySelector('#film');
+const layout = film.root.querySelector('[data-shorts-layout]');
+const title = layout?.querySelector('[data-shorts-title]');
+const caption = layout?.querySelector('[data-shorts-caption] > span');
+if (layout) {{
+  const brand = document.createElement('header');
+  brand.setAttribute('data-shorts-brand', '');
+  brand.textContent = '승테크랩';
+  layout.prepend(brand);
+}}
+if (title && !title.textContent.trim()) title.textContent = film.title;
+const hook = title?.innerHTML;
+const cues = film.scenes.flatMap(scene => scene.cues);
+const widths = new Map();
+const fontsReady = layout ? Promise.all([document.fonts.load('700 96px Pretendard'), document.fonts.load('600 67px Pretendard')])
+  : document.fonts.ready;
+async function renderFrame(time) {{
+  await Promise.all([draw(time, film), fontsReady]);
+  if (title && title.innerHTML !== hook) title.innerHTML = hook;
+  if (!caption) return;
+  const text = cues.find(cue => cue.start <= time && time < cue.end)?.text ?? '';
+  caption.hidden = !text;
+  if (!text || caption.textContent === text) return;
+  caption.textContent = text;
+  if (!widths.has(text)) {{
+    caption.style.fontSize = '67px';
+    const available = caption.parentElement.clientWidth - 90;
+    const actual = caption.getBoundingClientRect().width;
+    widths.set(text, Math.min(67, Math.floor(67 * (available - 84) / Math.max(1, actual - 84))));
+  }}
+  caption.style.fontSize = widths.get(text) + 'px';
+}}
 window.addEventListener('hf-seek', event => {{
-  const ready = draw(event.detail.time, film);
-  event.detail.waitUntil(Promise.all([ready, document.fonts.ready]));
+  event.detail.waitUntil(renderFrame(event.detail.time));
 }});
-await draw(0, film);
+await renderFrame(0);
 """
     (composition / 'film-runtime.js').write_text(runtime, encoding='utf-8')
     return {

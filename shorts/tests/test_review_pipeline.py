@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from hashlib import sha256
@@ -166,7 +167,7 @@ class ReviewPipelineTests(unittest.TestCase):
         with self.queue.connect() as db:
             return db.execute('SELECT video_id FROM jobs').fetchone()['video_id']
 
-    def test_morning_cutoff_notifies_once_and_ignores_other_dates_and_excel(self):
+    def test_morning_cutoff_notifies_once_and_still_reads_late_snapshot(self):
         book = self.root / 'research.xlsx'
         book.touch()
         folder = self.root / 'research_json'
@@ -181,12 +182,18 @@ class ReviewPipelineTests(unittest.TestCase):
             self.assertTrue(scan(self.queue, self.review, book, datetime(2026, 12, 4, 9, 0, tzinfo=KST)))
             restarted = Queue(self.queue.path)
             self.assertFalse(scan(restarted, self.review, book, datetime(2026, 12, 4, 11, 0, tzinfo=KST)))
+            self.assertIsNone(restarted.claim())
+            (folder / '2026-12-04.json').write_text(
+                json.dumps({'briefing_date': '2026-12-04', 'research': [STORY]}), encoding='utf-8')
+            late = datetime(2026, 12, 4, 11, 5, tzinfo=KST)
+            self.assertTrue(scan(restarted, self.review, book, late))
+            self.assertFalse(scan(restarted, self.review, book, late))
             fallback.assert_not_called()
         api.chat_postMessage.assert_called_once()
         notice = api.chat_postMessage.call_args.kwargs['text']
         self.assertIn('2026-12-04', notice)
         self.assertIn('업로드되지 않았습니다', notice)
-        self.assertIsNone(restarted.claim())
+        self.assertEqual(restarted.claim()['item']['source_url'], STORY['source_url'])
 
     def test_failed_card_update_is_retried_and_old_approval_stays_blocked(self):
         self.queue.add([ITEM])

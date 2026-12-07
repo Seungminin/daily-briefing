@@ -42,6 +42,15 @@ def _structured_description(data, source):
             or any(not isinstance(entry, dict) for entry in findings)
             or not isinstance(limitation, dict)):
         raise QueueError("The YouTube description requires three or four findings and a limitation.")
+    discussion = data.get("discussion")
+    if discussion is None:
+        discussion_lines = [f"• {_description_line(entry.get('text'))}" for entry in findings]
+    else:
+        if (not isinstance(discussion, list) or not 1 <= len(discussion) <= 3
+                or any(not isinstance(entry, dict) for entry in discussion)):
+            raise QueueError("The YouTube discussion must contain one to three paragraphs.")
+        discussion_lines = "\n\n".join(_description_line(entry.get("text")) for entry in discussion).splitlines()
+        discussion_lines.append("")
     if (not isinstance(tags, list) or len(tags) > 2
             or any(not isinstance(tag, str) or not re.fullmatch(r"#[\w]+", tag) for tag in tags)):
         raise QueueError("Use at most two valid subject hashtags.")
@@ -68,7 +77,7 @@ def _structured_description(data, source):
         " ".join(OPENING_TAGS), _description_line(summary), "",
         f"논문: {paper_title}", f"저자·소속: {authors} · {affiliation}", f"발표일: {day}",
         f"원문: {_description_line(source)}", "",
-        *(f"• {_description_line(entry.get('text'))}" for entry in findings),
+        *discussion_lines,
         f"한계: {_description_line(limitation.get('text'))}", "",
         *(["영상 소재 출처", *credits, ""] if credits else []),
         *DISCLOSURES, *(["", " ".join(topic_tags)] if topic_tags else []),
@@ -81,7 +90,10 @@ def upload_metadata(manifest):
     if (not isinstance(title, str) or not title.strip() or len(title) > 100
             or not isinstance(source, str) or not source.startswith(("https://", "http://"))):
         raise QueueError("The approved YouTube metadata is invalid.")
-    status = {"privacyStatus": require_visibility(manifest.get('visibility', 'private'))}
+    status = {
+        "privacyStatus": require_visibility(manifest.get('visibility', 'private')),
+        "selfDeclaredMadeForKids": False,
+    }
     if "youtube" in manifest:
         description = _structured_description(manifest["youtube"], source)
         status["containsSyntheticMedia"] = True

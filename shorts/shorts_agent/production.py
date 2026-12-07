@@ -65,7 +65,7 @@ def narration_sentences(scene):
     return result
 
 
-def caption_boundaries(utterance, audio, count, *, phrases=None):
+def caption_boundaries(utterance, audio, count, *, weights=None):
     """Find pauses near spoken-clause boundaries, falling back to a proportional split."""
     import numpy as np
 
@@ -80,8 +80,8 @@ def caption_boundaries(utterance, audio, count, *, phrases=None):
     changes = np.flatnonzero(np.diff(np.r_[False, quiet, False]))
     pauses = [(first + last) / 200 for first, last in zip(changes[::2], changes[1::2])
               if last - first >= 8]
-    clauses = phrases if phrases is not None else CLAUSE_BREAK.split(utterance)
-    weights = [sum(char.isalnum() for char in clause) or 1 for clause in clauses]
+    if weights is None:
+        weights = [sum(char.isalnum() for char in clause) or 1 for clause in CLAUSE_BREAK.split(utterance)]
     total = sum(weights)
     boundaries = [0.0]
     for index in range(1, count):
@@ -576,6 +576,9 @@ def produce(story: dict, directory: Path) -> Path:
           "-c:a", "pcm_s16le", str(narration)], log=directory / "narration.log", timeout=90, env=env)
     raw_audio.unlink()
     shutil.copyfile(narration, composition / "narration.wav")
+    if original and any(scene["speech"] for scene in scenes):
+        from .caption_alignment import refine
+        refine(timeline, narration, ffmpeg, CACHE_DIR, env)
     write_captions(timeline, directory / "captions.vtt")
     (directory / "timing.json").write_text(json.dumps(timeline, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if original:

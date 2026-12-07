@@ -96,6 +96,42 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(' '.join(cue['text'] for cue in scene['cues']), text)
         self.assertEqual(scene['utterances'], [{'text': text, 'start': 0, 'end': 3}])
 
+    def test_creative_voice_reads_the_paragraph_once(self):
+        import numpy as np
+
+        class FakeVoice:
+            calls = []
+
+            def get_voice_style(self, name):
+                return name
+
+            def synthesize(self, text, voice, **options):
+                self.calls.append(text)
+                return np.full(3 * SAMPLE_RATE, .09), None
+
+        voice = FakeVoice()
+        lines = [{'text': '먼저 기록을 읽어요.', 'spoken': None},
+                 {'text': '그다음 위험을 추정해요.', 'spoken': None}]
+        with TemporaryDirectory() as directory:
+            timeline = synthesize([{'kind': 'opening', 'hold': 45, 'speech': lines}],
+                                  Path(directory) / 'narration.wav', voice)
+        self.assertEqual(voice.calls, ['먼저 기록을 읽어요. 그다음 위험을 추정해요.'])
+        first, second = timeline['scenes'][0]['utterances']
+        self.assertEqual(first['end'], second['start'])
+
+    def test_alignment_uses_recognized_offsets_and_preserves_captions(self):
+        from shorts_agent.caption_alignment import align_cues
+
+        cues = [{'text': '처음부터', 'start': 0, 'end': 1.3},
+                {'text': '14.29%가', 'start': 1.3, 'end': 3}]
+        timeline = {'scenes': [{'start': 0, 'end': 3, 'cues': cues}]}
+        words = [{'text': '처음부터', 'offsets': {'from': 0, 'to': 870}},
+                 {'text': '14.29%가', 'offsets': {'from': 1700, 'to': 2800}}]
+        self.assertEqual(align_cues(timeline, words), 2)
+        self.assertEqual([item['text'] for item in cues], ['처음부터', '14.29%가'])
+        self.assertEqual(cues[0]['end'], cues[1]['start'])
+        self.assertEqual(cues[1]['start'], 1.7)
+
     def test_cue_boundary_prefers_measured_pause_inside_spoken_sentence(self):
         import numpy as np
 

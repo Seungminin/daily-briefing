@@ -8,7 +8,7 @@ from openpyxl import load_workbook
 from briefing.common import canonical_url, identity, safe_text
 from briefing.validate import validate
 from briefing.excel import ingest, table_rows
-from briefing import notify
+from briefing import notify, storage
 
 
 def fixture():
@@ -22,6 +22,27 @@ def fixture():
 
 
 class PipelineTests(unittest.TestCase):
+    def setUp(self):
+        storage_root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(storage, 'ROOT', Path(storage_root)))
+
+    def test_market_observations_compare_at_the_precision_both_dates_support(self):
+        for previous, current, valid in (
+            ('2026-12-01', '2026-12-02T12:00:00+09:00', True),
+            ('2026-12-01T23:59:00+09:00', '2026-12-02', True),
+            ('2026-12-02', '2026-12-02T12:00:00+09:00', False),
+            ('2026-12-02T00:15:00+00:00', '2026-12-02T09:30:00+09:00', True),
+            ('2026-12-02T00:30:00+00:00', '2026-12-02T09:15:00+09:00', False),
+        ):
+            with self.subTest(previous=previous, current=current):
+                data = fixture()
+                data['market'][0].update(previous_observed_at=previous, observed_at=current)
+                if valid:
+                    self.assertEqual(validate(data), data)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'must precede'):
+                        validate(data)
+
     def test_url_and_doi_identity(self):
         self.assertEqual(canonical_url("https://arxiv.org/pdf/2612.00649v2.pdf?utm_source=x"), "https://arxiv.org/abs/2612.00649")
         self.assertEqual(identity({"doi":"https://doi.org/10.123/ABC"}), "doi:10.123/abc")

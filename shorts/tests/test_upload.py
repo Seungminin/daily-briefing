@@ -70,7 +70,9 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(lines[-1], "#TabPFN #신용평가")
         self.assertIn("한계: 두 신용 데이터에 한정", lines)
         self.assertIn("원문: https://example.org/paper", lines)
-        self.assertEqual(payload["status"], {"privacyStatus": "private", "containsSyntheticMedia": True})
+        self.assertEqual(payload["status"], {
+            "privacyStatus": "private", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True,
+        })
         manifest["youtube"]["media_sources"] = [{
             "credit": "Pixabay / contributor", "url": "https://pixabay.com/videos/id-191304/",
             "license_url": "https://pixabay.com/service/terms/", "kind": "video",
@@ -79,6 +81,15 @@ class UploadTests(unittest.TestCase):
         self.assertIn("영상 소재 출처", description)
         self.assertIn("Pixabay / contributor · https://pixabay.com/videos/id-191304/", description)
         self.assertIn("https://pixabay.com/service/terms/", description)
+        manifest["youtube"]["discussion"] = [
+            {"text": "데이터를 어떤 모양으로 보여주면 모델이 신용 위험을 더 잘 읽을까요?", "source_refs": ["data"]},
+            {"text": "연구진은 같은 입력을 서로 다른 형태로 제시해 비교했습니다.", "source_refs": ["table2"]},
+        ]
+        description = upload_metadata(manifest)["snippet"]["description"]
+        discussion = "\n\n".join(paragraph["text"] for paragraph in manifest["youtube"]["discussion"])
+        self.assertIn(f"원문: https://example.org/paper\n\n{discussion}\n\n한계:", description)
+        self.assertNotIn("기준 AUC 0.703", description)
+        self.assertIn("영상 소재 출처", description)
         manifest["youtube"]["summary"] += "\n별도의 고지입니다."
         with self.assertRaisesRegex(QueueError, "one sentence"):
             upload_metadata(manifest)

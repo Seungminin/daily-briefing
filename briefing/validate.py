@@ -53,8 +53,15 @@ def validate(payload):
         previous = item.get("previous_value")
         if previous is not None and (not isinstance(previous, (int, float)) or not math.isfinite(previous)):
             raise ValueError("Invalid prior market value")
-        if item.get("previous_observed_at") and observation(item["previous_observed_at"]) >= observed:
-            raise ValueError("Prior market observation must precede latest observation")
+        if item.get("previous_observed_at"):
+            prior = observation(item["previous_observed_at"])
+            latest = observed
+            if isinstance(prior, dt.datetime) != isinstance(latest, dt.datetime):
+                # Compare KST calendar dates when only one observation has a clock.
+                prior = prior.date() if isinstance(prior, dt.datetime) else prior
+                latest = latest.date() if isinstance(latest, dt.datetime) else latest
+            if prior >= latest:
+                raise ValueError("Prior market observation must precede latest observation")
     for item in payload.get("news", []):
         url(item["source_url"])
         for key in ("field", "title", "summary", "market_impact", "ai_analysis", "published_at"):

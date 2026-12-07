@@ -18,10 +18,13 @@ $Script = Join-Path $PSScriptRoot 'Run-Shorts.ps1'
 $Action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
     -Argument "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File `"$Script`"" -WorkingDirectory $ShortsRoot
 $Principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
-$Trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
+$Triggers = @(
+    (New-ScheduledTaskTrigger -AtLogOn -User $User)
+    (New-ScheduledTaskTrigger -Daily -At ((Get-Date).Date.AddHours(8).AddMinutes(30)))
+)
 $Settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
-    -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 2) -Disable:(-not $Enable)
-$Task = New-ScheduledTask -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal
+    -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 2) -StartWhenAvailable -WakeToRun -Disable:(-not $Enable)
+$Task = New-ScheduledTask -Action $Action -Trigger $Triggers -Settings $Settings -Principal $Principal
 Register-ScheduledTask -TaskName $Name -InputObject $Task -Force | Out-Null
 if ($Enable) { Start-ScheduledTask -TaskName $Name }
 Get-ScheduledTask -TaskName $Name | Select-Object TaskName, State
