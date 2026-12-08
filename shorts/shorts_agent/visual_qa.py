@@ -193,6 +193,13 @@ def _review_prompt(story, samples, contact_sheets, recent):
     }
     if 'creative' in story:
         payload['concept'] = story['creative']['concept']
+        mascot_check = ''
+        if 'data-shorts-mascot' in story['creative'].get('html', ''):
+            mascot_check = (
+                'Check 0.00s in the one-second sheets. The channel mascot, a golden-brown bear with round '
+                'black glasses, must be clear in the central frame and connected to the research hook. '
+                'Treat the mascot as shared branding when comparing other-paper imagery. '
+            )
         return (
             'Review the encoded Korean Short at phone size. Begin with mechanisms.png, which uses actual video frames '
             'with the caption footer cropped. Identify the recognizable input, what changes, and what the results '
@@ -202,6 +209,7 @@ def _review_prompt(story, samples, contact_sheets, recent):
             'Check visual hierarchy and density, continuity of the main subject, and whether its motion serves the current '
             'spoken idea. Look for an engaging opening, sensible pacing, and a readable undistorted central subject. '
             'Check the yellow 승테크랩 header, black-and-blue hook on white, and green caption in the white footer. '
+            f'{mascot_check}'
             'Flag rendering, readability, or sync defects, and misleading or invented evidence. Verify quantitative claims '
             'with the supplied primary-paper evidence and compare other-paper concepts for reuse of central imagery. '
             'Flag any visible stock provider or stock contributor credit. Research paper attribution stays in the film. '

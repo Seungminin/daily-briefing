@@ -302,7 +302,7 @@ def _validate_art_direction(scenes, *, required):
         prior = current
 
 
-def _validate_creative_story(story, *, require_signoff=False, require_magazine=False):
+def _validate_creative_story(story, *, require_signoff=False, require_magazine=False, require_mascot=False):
     fields = 'title source_url evidence youtube creative scenes'
     if not isinstance(story, dict):
         raise ValueError('Invalid creative story')
@@ -364,7 +364,7 @@ def _validate_creative_story(story, *, require_signoff=False, require_magazine=F
         raise ValueError('End the narration with a short 지금까지 … 논문이었습니다 or 지금까지 … 기술이었습니다.')
     from .creative import validate_sources
     from .sound_design import validate_events
-    validate_sources(creative, ids, require_magazine=require_magazine)
+    validate_sources(creative, ids, require_magazine=require_magazine, require_mascot=require_mascot)
     validate_events(creative.get('sound', []), scenes)
     return story
 
@@ -635,7 +635,7 @@ def _build_story(item, directory, feedback, previous):
         try:
             if isinstance(story, dict) and 'youtube_visibility' in story:
                 raise ValueError('YouTube visibility is assigned by the application')
-            _validate_creative_story(story, require_signoff=True, require_magazine=True)
+            _validate_creative_story(story, require_signoff=True, require_magazine=True, require_mascot=True)
         except ValueError as exc:
             if isinstance(story, dict) and story.get('evidence') and story.get('scenes'):
                 raise StoryFormatError(str(exc), story) from exc

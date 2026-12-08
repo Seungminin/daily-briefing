@@ -18,8 +18,9 @@ from .pixabay import resolve_stock
 
 MAGAZINE_ROLES = {'data-shorts-layout', 'data-shorts-title', 'data-shorts-emphasis',
                   'data-shorts-main', 'data-shorts-caption'}
+MASCOT_ASSETS = ('mascot-gesture.webp', 'mascot-review.webp')
 NARRATION_VOICE = 'M3'
-NARRATION_SPEED = 1.25
+NARRATION_SPEED = 1.10
 
 
 def _local_asset(value):
@@ -48,6 +49,7 @@ class _CompositionMarkup(HTMLParser):
         self.offsets = [0, *(match.end() for match in re.finditer('\n', markup))]
         self.videos = []
         self.frame_roles = set()
+        self.has_mascot = False
         self.feed(markup)
         self.close()
 
@@ -56,6 +58,11 @@ class _CompositionMarkup(HTMLParser):
             raise ValueError(f'Put authored {tag} behavior in the local composition files')
         attrs = dict(attributes)
         self.frame_roles.update(MAGAZINE_ROLES.intersection(attrs))
+        if 'data-shorts-mascot' in attrs:
+            source = (attrs.get('src') or '').removeprefix('./')
+            if tag != 'img' or source not in MASCOT_ASSETS or 'hidden' in attrs:
+                raise ValueError('Use a visible, bundled mascot image for data-shorts-mascot')
+            self.has_mascot = True
         for name, value in attributes:
             if name.startswith('on') or name in {'srcset', 'imagesrcset', 'ping', 'srcdoc', 'data-composition-src'}:
                 raise ValueError(f'Unsupported authored HTML attribute: {name}')
@@ -103,12 +110,14 @@ class _CompositionMarkup(HTMLParser):
         return markup
 
 
-def validate_sources(creative, segment_ids, *, require_magazine=False):
+def validate_sources(creative, segment_ids, *, require_magazine=False, require_mascot=False):
     _validate_css(creative['css'])
     markup = _CompositionMarkup(creative['html'])
     if require_magazine and not MAGAZINE_ROLES <= markup.frame_roles:
         missing = ', '.join(sorted(MAGAZINE_ROLES - markup.frame_roles))
         raise ValueError(f'The magazine composition is missing layout roles: {missing}')
+    if require_mascot and not markup.has_mascot:
+        raise ValueError('Place the bundled channel mascot in the opening with data-shorts-mascot')
     if any(name not in segment_ids for _, _, name, _ in markup.videos):
         raise ValueError('A stock video token refers to an unknown segment')
 
@@ -196,7 +205,11 @@ def prepare(story, timeline, composition):
 
     source = story['creative']
     duration = timeline['duration']
-    markup = _CompositionMarkup(source['html']).mount_videos(assets, shots, duration)
+    authored = _CompositionMarkup(source['html'])
+    if authored.has_mascot:
+        for filename in MASCOT_ASSETS:
+            shutil.copyfile(production.MEDIA_DIR / filename, composition / filename)
+    markup = authored.mount_videos(assets, shots, duration)
     title = html.escape(story['title'])
     index = f"""<!doctype html>
 <html lang="ko">

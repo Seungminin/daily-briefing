@@ -52,6 +52,19 @@ class ProductionTests(unittest.TestCase):
             with self.subTest(markup=markup, css=css), self.assertRaises(ValueError):
                 validate_sources({'html': markup, 'css': css}, {'opening'})
 
+    def test_new_creative_composition_requires_bundled_mascot_marker(self):
+        legacy = {'html': '<section></section>', 'css': ''}
+        validate_sources(legacy, {'opening'})
+        with self.assertRaisesRegex(ValueError, 'bundled channel mascot'):
+            validate_sources(legacy, {'opening'}, require_mascot=True)
+
+        for image in ('./mascot-gesture.webp', './mascot-review.webp'):
+            markup = f'<img data-shorts-mascot src="{image}">'
+            validate_sources({'html': markup, 'css': ''}, {'opening'}, require_mascot=True)
+        marked = {'html': '<img data-shorts-mascot src="./stock/logo.webp">', 'css': ''}
+        with self.assertRaisesRegex(ValueError, 'visible, bundled mascot'):
+            validate_sources(marked, {'opening'}, require_mascot=True)
+
     def test_creative_measurement_accepts_a_long_visual_only_continuous_take(self):
         with TemporaryDirectory() as directory:
             timeline = synthesize([{'kind': 'continuous', 'hold': 48, 'speech': []}],
@@ -119,7 +132,7 @@ class ProductionTests(unittest.TestCase):
             timeline = synthesize([{'kind': 'opening', 'hold': 45, 'speech': lines}],
                                   Path(directory) / 'narration.wav', voice)
         self.assertEqual(voice.calls, ['먼저 기록을 읽어요. 그다음 위험을 추정해요.'])
-        self.assertEqual(voice.settings, ('M3', 1.25))
+        self.assertEqual(voice.settings, ('M3', 1.10))
         first, second = timeline['scenes'][0]['utterances']
         self.assertEqual(first['end'], second['start'])
 
