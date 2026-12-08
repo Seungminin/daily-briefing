@@ -109,6 +109,34 @@ def _trim_utterance(audio):
     return audio[start:end]
 
 
+def _compact_narration_pauses(audio):
+    """Shorten sustained quiet inside a paragraph before timing its captions."""
+    import numpy as np
+
+    step = SAMPLE_RATE // 100
+    windows = audio[:len(audio) // step * step].reshape(-1, step)
+    if not len(windows):
+        return audio
+    level = np.sqrt(np.mean(windows ** 2, axis=1))
+    floor = min(10 ** (-52 / 20), .04 * np.percentile(level, 90))
+    edges = np.flatnonzero(np.diff(np.r_[False, level < floor, False]))
+    cuts = [(first + 9, last - 9) for first, last in zip(edges[::2], edges[1::2])
+            if first > 0 and last < len(windows) and last - first >= 32]
+    if not cuts:
+        return audio
+    # Taper both sides of each quiet splice without changing the voiced samples.
+    audio = audio.copy()
+    fade = np.linspace(0, 1, step // 2)
+    parts, cursor = [], 0
+    for first, last in cuts:
+        start, end = first * step, last * step
+        audio[start - len(fade): start] *= fade[::-1]
+        audio[end: end + len(fade)] *= fade
+        parts.append(audio[cursor:start])
+        cursor = end
+    return np.concatenate([*parts, audio[cursor:]])
+
+
 def caption_chunks(text: str) -> list[str]:
     """Break Korean speech at punctuation or word boundaries for large captions."""
     limit = 43
@@ -562,10 +590,10 @@ def produce(story: dict, directory: Path) -> Path:
     temporary = CACHE_DIR / "tmp"
     temporary.mkdir(parents=True, exist_ok=True)
     env = _media_environment(temporary)
-    audio_filter = (
-        f"atempo={timeline['tempo']:.12f},loudnorm=I=-16:TP=-1.5:LRA=11,"
-        f"aresample={SAMPLE_RATE},apad,atrim=duration={timeline['duration']:.9f}"
-    )
+    samples = round(SAMPLE_RATE * timeline["duration"])
+    audio_filter = f"loudnorm=I=-16:TP=-1.5:LRA=11,aresample={SAMPLE_RATE},apad,atrim=end_sample={samples}"
+    if timeline["tempo"] != 1.0:
+        audio_filter = f"atempo={timeline['tempo']:.12f},{audio_filter}"
     audio_args = ["-af", audio_filter]
     if "title_lines" in story:
         effects = directory / "effects.wav"

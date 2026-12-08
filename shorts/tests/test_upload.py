@@ -34,6 +34,7 @@ class MemoryQueue:
         self.media = media
         self.receipt = None
         self.revision = 0
+        self.pruned = []
 
     def state(self, video_id):
         return QueueState(str(self.revision), self.manifest, self.receipt)
@@ -47,6 +48,9 @@ class MemoryQueue:
         self.receipt = dict(receipt)
         self.revision += 1
         return True
+
+    def prune_uploaded_media(self, approval):
+        self.pruned.append((approval, self.receipt["status"]))
 
 
 class UploadTests(unittest.TestCase):
@@ -254,29 +258,28 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(api.request.call_args.args,
                          ("PATCH", f"{path}/git/refs/heads/video-queue", {"sha": updated, "force": False}))
 
-    def test_queue_publishes_manifest_and_mp4_in_one_commit(self):
-        head, blob_sha, tree_sha, commit_sha = (character * 40 for character in "abcd")
+    def test_queue_records_only_metadata_in_its_permanent_history(self):
+        head = "a" * 40
         api = Mock()
-        api.request.side_effect = [
-            {"private": True, "default_branch": "main"},
-            {"object": {"sha": head}},
-            {"type": "file", "encoding": "base64", "content": "cmVzZWFyY2gtc2hvcnRzLXF1ZXVlLXYxCg=="},
-            None,
-            None,
-            {"sha": blob_sha},
-            {"tree": {"sha": "e" * 40}},
-            {"sha": tree_sha},
-            {"sha": commit_sha},
-            {"object": {"sha": commit_sha}},
-        ]
+        api.request.return_value = {"private": True, "default_branch": "main"}
         queue = GitHubQueue(api, "Example/private-queue", "video-queue")
-        queue.publish(MANIFEST, VIDEO)
-        tree, commit, update = [call.args for call in api.request.call_args_list[-3:]]
-        paths = {entry["path"]: entry for entry in tree[2]["tree"]}
-        self.assertEqual(json.loads(paths[f"research-shorts/{VIDEO_ID}/approval.json"]["content"]), MANIFEST)
-        self.assertEqual(paths[f"research-shorts/{VIDEO_ID}/video.mp4"]["sha"], blob_sha)
-        self.assertEqual((commit[2]["tree"], commit[2]["parents"]), (tree_sha, [head]))
-        self.assertEqual(update[2], {"sha": commit_sha, "force": False})
+        with patch.object(queue, 'state', return_value=QueueState(head, None, None)), \
+                patch.object(queue, '_stage_media', create=True) as stage, \
+                patch.object(queue, '_update', return_value=True) as update:
+            queue.publish(MANIFEST, VIDEO)
+        stage.assert_called_once_with(self.approval, VIDEO)
+        self.assertEqual(update.call_args.args[1], [
+            queue._text_entry(f'research-shorts/{VIDEO_ID}/approval.json',
+                              json.dumps({**MANIFEST, 'media_ref': f'video-queue-mp4-{VIDEO_ID}-2-{SHA256}'},
+                                         ensure_ascii=False, separators=(',', ':'))),
+        ])
+
+    def test_media_is_pruned_after_upload_receipt_is_saved(self):
+        queue = MemoryQueue()
+        youtube = Mock()
+        youtube.upload.return_value = YOUTUBE_ID
+        process_upload(queue, self.approval, youtube, Mock())
+        self.assertEqual(queue.pruned, [(self.approval, 'uploaded')])
 
     def test_local_dispatch_uses_one_token_for_the_queue_and_workflow(self):
         with tempfile.TemporaryDirectory() as temp:

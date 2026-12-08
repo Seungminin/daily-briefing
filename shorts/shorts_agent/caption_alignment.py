@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 from difflib import SequenceMatcher
@@ -17,6 +18,43 @@ def _letters(text):
     return ''.join(char for char in text.casefold() if char.isalnum())
 
 
+def _matching_positions(expected, recognized):
+    matcher = SequenceMatcher(None, expected, recognized, autojunk=False)
+    positions = {first + i: second + i for first, second, size in matcher.get_matching_blocks()
+                 for i in range(size)}
+    return matcher.ratio(), positions
+
+
+def _cue_tracks(cues, recognized, times):
+    display = [_letters(cue['text']) for cue in cues]
+    pronunciation = [_letters(cue.get('spoken') or cue['text']) for cue in cues]
+    tracks = []
+    for texts in (display,) if display == pronunciation else (display, pronunciation):
+        ratio, matched = _matching_positions(''.join(texts), recognized)
+        if ratio < .55:
+            continue
+        anchors = []
+        offset = 0
+        for cue, text, written in zip(cues, texts, display):
+            # Spoken numbers can have a different length. Map shared words back to the displayed spelling.
+            mapping = None if text == written else _matching_positions(written, text)[1]
+            offsets = {word.start(): len(_letters(cue['text'][:word.start()])) for word in re.finditer(r'\S+', cue['text'])}
+            starts = {}
+            for raw, index in offsets.items():
+                position = index if mapping is None else mapping.get(index)
+                if position is None:
+                    continue
+                token = matched.get(offset + position)
+                if token is not None and matched.get(offset + position + 1) == token + 1:
+                    starts[str(raw)] = times[token]
+            token = matched.get(offset)
+            first = times[token] if token is not None and len(text) >= 2 and matched.get(offset + 1) == token + 1 else None
+            anchors.append((first, starts))
+            offset += len(text)
+        tracks.append((ratio, anchors))
+    return [anchors for _, anchors in sorted(tracks, key=lambda track: track[0], reverse=True)]
+
+
 def align_cues(timeline, words):
     recognized, times = [], []
     for word in words:
@@ -28,19 +66,9 @@ def align_cues(timeline, words):
         times.extend(start + (end - start) * i / len(text) for i in range(len(text)))
 
     cues = [cue for scene in timeline['scenes'] for cue in scene['cues']]
-    expected = [_letters(cue['text']) for cue in cues]
-    matcher = SequenceMatcher(None, ''.join(expected), ''.join(recognized), autojunk=False)
-    if matcher.ratio() < .55:
+    tracks = _cue_tracks(cues, ''.join(recognized), times)
+    if not tracks:
         return 0
-    matches = {first + i: second + i for first, second, size in matcher.get_matching_blocks()
-               for i in range(size)}
-
-    candidates, offset = [], 0
-    for text in expected:
-        boundary = matches.get(offset)
-        candidates.append(times[boundary] if boundary is not None and len(text) >= 2
-                          and matches.get(offset + 1) == boundary + 1 else None)
-        offset += len(text)
 
     count, index = 0, 0
     for scene in timeline['scenes']:
@@ -50,15 +78,24 @@ def align_cues(timeline, words):
         original = [cue['start'] for cue in current]
         end = current[-1]['end']
         starts = original[:]
-        for cue_index, time in enumerate(candidates[index:index + len(current)]):
+        for cue_index, _ in enumerate(current):
             lower = starts[cue_index - 1] + .32 if cue_index else scene['start']
             upper = (original[cue_index + 1] if cue_index + 1 < len(current) else end) - .32
-            if time is not None and lower <= time <= upper and abs(time - original[cue_index]) <= 1.35:
-                starts[cue_index] = time
+            candidates = [track[index + cue_index][0] for track in tracks]
+            measured = next((time for time in candidates if time is not None and lower <= time <= upper
+                             and abs(time - original[cue_index]) <= 1.35), None)
+            if measured is not None:
+                starts[cue_index] = measured
                 count += 1
         updated = dict(zip(original, starts))
-        for cue, first, last in zip(current, starts, [*starts[1:], end]):
+        for cue_index, (cue, first, last) in enumerate(zip(current, starts, [*starts[1:], end])):
             cue.update(start=first, end=last)
+            offsets = {}
+            for track in reversed(tracks):
+                offsets.update({word: time for word, time in track[index + cue_index][1].items()
+                                if first <= time < last})
+            if offsets:
+                cue['word_starts'] = offsets
         for phrase in scene.get('utterances', []):
             phrase['start'] = updated.get(phrase['start'], phrase['start'])
             phrase['end'] = updated.get(phrase['end'], phrase['end'])

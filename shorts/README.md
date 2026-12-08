@@ -23,7 +23,7 @@ Set-Location shorts
 .\.venv\Scripts\python.exe -B -m shorts_agent sample --day 2026-12-04 --index 1
 ```
 
-`sample`은 검증된 연구 항목과 제작 결과를 `runtime/sample`에 저장한다. [원문 검증](skills/paper-to-shorts/SKILL.md)에서 방법·결과·한계를 원문의 절, 표, 그림에 연결한다. [Creative Director](skills/creative-director/SKILL.md)는 논문마다 스토리와 HTML·CSS·JS를 새로 작성한다. 기획에 따라 사진, 실사 영상, Three.js, 2D 모션을 사용한다. 렌더러는 Supertonic M1 음성과 실측 자막 시각, 로컬 에셋을 영상 소스에 제공하고 HyperFrames를 실행한다. 출처는 각 영상의 연출에 맞게 화면에 배치한다.
+`sample`은 검증된 연구 항목과 제작 결과를 `runtime/sample`에 저장한다. [원문 검증](skills/paper-to-shorts/SKILL.md)에서 방법·결과·한계를 원문의 절, 표, 그림에 연결한다. [Creative Director](skills/creative-director/SKILL.md)는 논문마다 스토리와 HTML·CSS·JS를 새로 작성한다. 기획에 따라 사진, 실사 영상, Three.js, 2D 모션을 사용한다. 렌더러는 Supertonic 3 M3의 1.25배 문단 음성, 최종 발화에 맞춘 자막·효과음 시각과 로컬 에셋을 영상 소스에 제공하고 HyperFrames를 실행한다. 출처는 각 영상의 연출에 맞게 화면에 배치한다.
 
 실제 MP4에서 1080×1920, H.264/AAC, 45–60초, 음량을 검사한다. [영상 검수](skills/research-shorts-render-qa/SKILL.md)는 인코딩된 프레임을 원문 근거와 자막 시각에 대조하고 `visual-qa.json`에 판정과 영상 해시를 남긴다. 흥미도, 설명력, 디자인 완성도에 대한 관찰은 별도로 기록한다. 기존에 저장된 스토리는 이전 방식으로 재생성할 수 있다. [렌더러 설치](media/setup.ps1)
 
@@ -38,7 +38,7 @@ Set-Location shorts
 
 ## GitHub와 YouTube 업로드 연결
 
-1. 비공개 업로드 저장소를 `SHORTS_QUEUE_REPOSITORY=owner/repo`로 지정한다. 해당 저장소의 기본 브랜치에 [업로드 워크플로](deploy/research-shorts-upload.yml)를 `.github/workflows/research-shorts-upload.yml`로 배치한다. Python 실행에는 `shorts/shorts_agent/__init__.py`, `github_queue.py`, `youtube_upload.py`가 필요하다. 승인된 파일과 원장은 같은 저장소의 `video-queue` 브랜치에 기록된다.
+1. 비공개 업로드 저장소를 `SHORTS_QUEUE_REPOSITORY=owner/repo`로 지정한다. 해당 저장소의 기본 브랜치에 [업로드 워크플로](deploy/research-shorts-upload.yml)를 `.github/workflows/research-shorts-upload.yml`로 배치한다. Python 실행에는 `shorts/shorts_agent/__init__.py`, `github_queue.py`, `youtube_upload.py`가 필요하다. 승인 내역과 영수증은 `video-queue` 브랜치에 기록한다. MP4는 업로드가 완료될 때까지 같은 저장소의 임시 브랜치에 둔다.
 2. 그 비공개 저장소만 선택한 Fine-grained PAT를 만들어 `Contents`와 `Actions`에 각각 **Read and write**를 설정한다. 서버의 `shorts/.env`에는 그 토큰을 `SHORTS_QUEUE_TOKEN`으로 넣는다. Actions는 실행 시 자동 발급되는 자체 `GITHUB_TOKEN`으로 승인 내역을 읽고, 같은 저장소에 업로드 영수증을 기록한다. [GitHub 워크플로 인증](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token)
 3. Google Cloud Console에서 YouTube Data API v3를 켠다. Google Auth Platform에서 동의 화면과 시청자 설정을 완료하고 YouTube 채널 계정을 허용한다. **Desktop app** OAuth 클라이언트를 만든 뒤 다운로드한 JSON을 `%LOCALAPPDATA%\AI-Research-Shorts\secrets\youtube-oauth-client.json`에 보관한다. [Google 데스크톱 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app)
 4. `shorts` 폴더에서 `.\.venv\Scripts\python.exe -m pip install google-auth-oauthlib==1.5.0`을 한 번 실행하고, `.\.venv\Scripts\python.exe -B -m shorts_agent.youtube_oauth`를 실행한다. 열린 브라우저에서 업로드할 YouTube 채널을 관리하는 계정으로 로그인하고 업로드 권한을 승인한다. 같은 비공개 폴더의 `youtube-upload.env`에 GitHub Secrets에 넣을 세 값이 저장된다. 외부 앱의 동의 화면이 Testing 상태면 YouTube 범위의 Refresh Token은 7일 후 만료된다. [Google OAuth 토큰 수명](https://developers.google.com/identity/protocols/oauth2#expiration)
@@ -54,6 +54,8 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File shorts/windows/Reg
 ```
 
 `AI-Research-Shorts` 작업은 Windows 로그인 시와 매일 오전 08:30에 서비스 시작을 시도하고 한 인스턴스만 허용한다. 당일 JSON이 늦어지면 09:00 이후 누락 알림을 한 번 보내고 같은 날 들어오는 JSON을 계속 확인한다. Slack은 언제든 검수 요청을 받을 수 있도록 연결을 유지한다. 기존 Drive 가상 드라이브를 읽을 수 있도록 Windows 로그인과 Drive 앱 실행을 유지한다. `shorts/runtime/service.log`에 수집과 작업 상태가 남는다. 사람 검수 전의 영상은 대기한다. 승인 후 처리에 실패했을 때는 `shorts/runtime/state.sqlite3`의 작업 상태와 GitHub Actions 실행을 확인한다.
+
+YouTube ID와 승인된 버전·해시·공개 범위가 일치하는 업로드 영수증이 저장되면 서버의 MP4와 제작용 합성 폴더, GitHub 임시 브랜치를 정리한다. 논문 근거, 대본, 자막, 검수 자료와 영수증은 보관한다. 업로드 결과가 불확실한 경우 영상은 복구에 사용할 수 있다. 이전 방식으로 커밋한 MP4는 게시 확인 후 현재 큐에서 제거할 수 있으며, 이전 Git 커밋에는 기록이 남는다.
 
 비공개 연동 시험에서는 첫 영상의 수정 요청과 재검수, 별도 영상의 제작 취소, 현재 버전 승인과 비공개 YouTube 등록, Slack 완료 링크의 순서로 확인한다. 같은 버튼을 반복해도 승인이나 YouTube 등록은 한 번만 진행된다.
 

@@ -18,6 +18,8 @@ from .pixabay import resolve_stock
 
 MAGAZINE_ROLES = {'data-shorts-layout', 'data-shorts-title', 'data-shorts-emphasis',
                   'data-shorts-main', 'data-shorts-caption'}
+NARRATION_VOICE = 'M3'
+NARRATION_SPEED = 1.25
 
 
 def _local_asset(value):
@@ -132,17 +134,18 @@ def synthesize(scenes, output, tts):
             start, cues, utterances = position / rate, [], []
             if scene['speech']:
                 if voice is None:
-                    voice = tts.get_voice_style('M1')
+                    voice = tts.get_voice_style(NARRATION_VOICE)
                 spoken = ' '.join(line.get('spoken') or line['text'] for line in scene['speech'])
-                audio, _ = tts.synthesize(spoken, voice, total_steps=10, speed=1.25, lang='ko',
+                audio, _ = tts.synthesize(spoken, voice, total_steps=10, speed=NARRATION_SPEED, lang='ko',
                                           max_chunk_length=len(spoken), silence_duration=0.0)
                 audio = np.asarray(audio, dtype=np.float32).reshape(-1)
                 if not audio.size or not np.isfinite(audio).all() or np.max(np.abs(audio)) < .001:
                     raise production.MediaError(f"Supertonic returned invalid speech for {scene['kind']}.")
-                audio = production._trim_utterance(audio)
+                audio = production._compact_narration_pauses(production._trim_utterance(audio))
                 wav.writeframesraw((audio.clip(-1, 1) * 32767).astype('<i2').tobytes())
                 position += len(audio)
                 parts, weights, ranges = [], [], []
+                pronunciations = {}
                 for line in scene['speech']:
                     text = ' '.join(line['text'].split())
                     chunks = textwrap.wrap(text, width=16, break_long_words=False, break_on_hyphens=False)
@@ -150,11 +153,15 @@ def synthesize(scenes, output, tts):
                     spoken_count = sum(char.isalnum() for char in (line.get('spoken') or text)) or 1
                     weights.extend(count * spoken_count / sum(counts) for count in counts)
                     first = len(parts)
+                    if len(chunks) == 1 and line.get('spoken') and line['spoken'] != text:
+                        pronunciations[first] = line['spoken']
                     parts.extend(chunks)
                     ranges.append((text, first, len(parts)))
                 timing = production.caption_boundaries(spoken, audio, len(parts), weights=weights)
                 cues.extend({'text': part, 'start': start + first, 'end': start + last}
                             for part, first, last in zip(parts, timing, timing[1:]))
+                for index, pronunciation in pronunciations.items():
+                    cues[index]['spoken'] = pronunciation
                 utterances.extend({'text': text, 'start': start + timing[first], 'end': start + timing[last]}
                                   for text, first, last in ranges)
             pause(scene['hold'])
@@ -164,20 +171,15 @@ def synthesize(scenes, output, tts):
             timings.append(segment)
 
     natural = position / rate
-    frames = min(production.MAX_DURATION * fps, max(production.MIN_DURATION * fps, math.ceil(natural * fps)))
+    frames = math.ceil(natural * fps)
     duration = frames / fps
-    tempo = natural / duration
-    if not .94 <= tempo <= 1.06:
+    if not production.MIN_DURATION <= duration <= production.MAX_DURATION:
         raise production.NarrationTimingError(
             f'The current recording and authored holds total {natural:.1f}s. '
-            'Revise speech or holds for a 45–60s film at a natural speaking pace.'
+            f'Revise speech or holds to fit 45–60s at the fixed {NARRATION_SPEED:.2f} narration speed.'
         )
-    for scene in timings:
-        for entry in (scene, *scene['cues'], *scene.get('utterances', ())):
-            entry['start'] /= tempo
-            entry['end'] /= tempo
     timings[-1]['end'] = duration
-    return {'duration': duration, 'tempo': tempo, 'scenes': timings}
+    return {'duration': duration, 'tempo': 1.0, 'scenes': timings}
 
 
 def prepare(story, timeline, composition):

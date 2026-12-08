@@ -117,6 +117,12 @@ class Approval:
         )
 
 
+def confirmed_upload(approval, receipt):
+    return (approval.matches(receipt) and receipt.get("status") in {"uploaded", "notifying", "notified"}
+            and isinstance(receipt.get("youtube_id"), str)
+            and re.fullmatch(r"[A-Za-z0-9_-]{11}", receipt["youtube_id"]) is not None)
+
+
 @dataclass(frozen=True)
 class QueueState:
     head: str
@@ -228,10 +234,61 @@ class GitHubQueue:
         return QueueState(head, self._record(f"{key}/approval.json", head), self._record(f"{key}/receipt.json", head))
 
     def read_media(self, video_id, head):
-        media = self._file(f"research-shorts/{video_id}/video.mp4", head)
+        key = f"research-shorts/{video_id}"
+        manifest = self._record(f"{key}/approval.json", head)
+        ref = manifest.get("media_ref")
+        if ref is None:
+            media = self._file(f"{key}/video.mp4", head)
+        else:
+            approval = Approval(video_id, manifest["version"], manifest["sha256"], manifest.get("visibility", "private"))
+            media_head = self._read_media_ref(self._check_media_ref(approval, ref))
+            media = self._file("video.mp4", media_head) if media_head else None
         if not media:
             raise QueueError("The approved MP4 is missing from the private queue.")
         return media
+
+    def _media_ref(self, approval):
+        ref = f"{self.branch}-mp4-{approval.video_id}-{approval.version}-{approval.sha256}"
+        if ref.casefold() == self.default_branch.casefold():
+            raise QueueError("The temporary media ref conflicts with the default branch.")
+        return ref
+
+    def _check_media_ref(self, approval, ref):
+        if ref != self._media_ref(approval):
+            raise QueueError("The temporary media ref does not match the approved video.")
+        return ref
+
+    def _read_media_ref(self, ref):
+        record = self.api.request("GET", f"{self.path}/git/ref/heads/{ref}", missing_ok=True)
+        return git_sha(record, "object") if record else None
+
+    def _stage_media(self, approval, media):
+        ref = self._media_ref(approval)
+        head = self._read_media_ref(ref)
+        if head is None:
+            blob = self.api.request("POST", f"{self.path}/git/blobs", {
+                "encoding": "base64", "content": base64.b64encode(media).decode("ascii"),
+            })
+            tree = self.api.request("POST", f"{self.path}/git/trees", {"tree": [
+                {"path": "video.mp4", "mode": "100644", "type": "blob", "sha": git_sha(blob)},
+            ]})
+            commit = self._commit(git_sha(tree), [], "Stage research Short for upload")
+            try:
+                stored = self.api.request("POST", f"{self.path}/git/refs", {"ref": f"refs/heads/{ref}", "sha": commit})
+            except HTTPFailure as exc:
+                if exc.status not in {409, 422}:
+                    raise
+                head = self._read_media_ref(ref)
+                if head is None:
+                    raise
+            else:
+                if git_sha(stored, "object") != commit:
+                    raise QueueError("GitHub did not confirm the temporary media ref.")
+                return ref
+        existing = self._file("video.mp4", head)
+        if not existing or hashlib.sha256(existing).hexdigest() != approval.sha256:
+            raise QueueError("Temporary media does not match the approved SHA-256 hash.")
+        return ref
 
     @staticmethod
     def _text_entry(path, content):
@@ -262,24 +319,54 @@ class GitHubQueue:
     def publish(self, manifest, media):
         video_id = manifest["video_id"]
         key = f"research-shorts/{video_id}"
-        media_entry = None
+        approval = Approval(video_id, manifest["version"], manifest["sha256"], manifest.get("visibility", "private"))
+        entry = {**manifest, "media_ref": self._media_ref(approval)}
+        staged = False
         for _ in range(5):
             state = self.state(video_id, create=True)
-            if state.manifest == manifest:
+            if state.manifest in (manifest, entry):
                 return
             if state.receipt is not None:
                 raise QueueError("An upload is already recorded for this video ID.")
             if state.manifest is not None and state.manifest["version"] >= manifest["version"]:
                 raise QueueError("The private queue already has this approval version or a newer one.")
-            if media_entry is None:
-                blob = self.api.request("POST", f"{self.path}/git/blobs", {
-                    "encoding": "base64", "content": base64.b64encode(media).decode("ascii"),
-                })
-                media_entry = {"path": f"{key}/video.mp4", "mode": "100644", "type": "blob", "sha": git_sha(blob)}
-            entries = [self._text_entry(f"{key}/approval.json", json_bytes(manifest).decode("utf-8")), media_entry]
+            if not staged:
+                self._stage_media(approval, media)
+                staged = True
+            entries = [self._text_entry(f"{key}/approval.json", json_bytes(entry).decode("utf-8"))]
             if self._update(state.head, entries, "Queue approved research Short"):
                 return
         raise QueueError("The private queue was busy. Retry the same approved video.")
+
+    def prune_uploaded_media(self, approval):
+        key = f"research-shorts/{approval.video_id}"
+        for _ in range(5):
+            state = self.state(approval.video_id)
+            if not approval.matches(state.manifest) or not confirmed_upload(approval, state.receipt):
+                return
+            ref = state.manifest.get("media_ref")
+            if ref is not None:
+                self._check_media_ref(approval, ref)
+                if self._read_media_ref(ref):
+                    try:
+                        self.api.request("DELETE", f"{self.path}/git/refs/heads/{ref}", missing_ok=True)
+                    except HTTPFailure as exc:
+                        if exc.status != 422 or self._read_media_ref(ref):
+                            raise
+                return
+            path = f"{key}/video.mp4"
+            entry = self.api.request(
+                "GET", f"{self.path}/contents/{path}?{urlencode({'ref': state.head})}",
+                media_type="object", missing_ok=True,
+            )
+            if entry is None:
+                return
+            if entry.get("type") != "file":
+                raise QueueError("The legacy MP4 is not a queue file.")
+            if self._update(state.head, [{"path": path, "mode": "100644", "type": "blob", "sha": None}],
+                            "Remove published research Short media"):
+                return
+        raise QueueError("The private queue was busy while removing published media.")
 
     def write_receipt(self, state, approval, receipt):
         path = f"research-shorts/{approval.video_id}/receipt.json"

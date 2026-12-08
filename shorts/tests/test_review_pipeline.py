@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from hashlib import sha256
@@ -6,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from shorts_agent.github_queue import QueueState
 from shorts_agent.review import Review
 from shorts_agent.service import KST, Worker, scan
 from shorts_agent.state import Queue
@@ -26,6 +28,48 @@ class ReviewPipelineTests(unittest.TestCase):
                              team='T1', app=self.mock_app)
         self.body = {'user':{'id':'U1'},'team':{'id':'T1'},'channel':{'id':'C1'},
                      'message':{'ts':'123.456'},'trigger_id':'TRIGGER'}
+
+    def test_local_media_removal_waits_for_the_exact_youtube_receipt(self):
+        self.queue.add([ITEM])
+        body = b'approved video'
+        checksum = sha256(body).hexdigest()
+        self.queue.rendered(self.queue.claim(), checksum)
+        with self.queue.connect() as db:
+            db.execute("UPDATE jobs SET state='dispatched', version=2")
+        folder = self.root / 'videos' / ITEM['paper_id'] / 'v2'
+        composition = folder / 'composition'
+        composition.mkdir(parents=True)
+        (composition / 'temporary.mp4').write_bytes(body)
+        video = folder / 'video.mp4'
+        video.write_bytes(body)
+        earlier = folder.parent / 'v1'
+        earlier.mkdir()
+        old_video = earlier / 'video.mp4'
+        old_video.write_bytes(b'superseded edit')
+        (folder / 'story.json').write_text('paper and creative sources', encoding='utf-8')
+        approved = {'video_id': ITEM['paper_id'], 'version': 2, 'sha256': checksum}
+        remote = Mock()
+        worker = Worker(self.queue, self.review, self.root)
+        with patch.dict(os.environ, SHORTS_QUEUE_TOKEN='fake', SHORTS_QUEUE_REPOSITORY='owner/repo'), \
+                patch('shorts_agent.github_queue.GitHubQueue', return_value=remote):
+            for receipt in (
+                {**approved, 'status': 'uploading'},
+                {**approved, 'status': 'notified', 'sha256': 'f' * 64, 'youtube_id': 'abc12345678'},
+            ):
+                remote.state.return_value = QueueState('head', approved, receipt)
+                worker.cleanup_uploaded()
+                self.assertTrue(video.is_file())
+                self.assertTrue(old_video.is_file())
+            confirmed = {**approved, 'status': 'uploaded', 'youtube_id': 'abc12345678'}
+            remote.state.return_value = QueueState('head', approved, confirmed)
+            worker.cleanup_uploaded()
+        self.assertFalse(video.exists())
+        self.assertFalse(old_video.exists())
+        self.assertFalse(composition.exists())
+        self.assertTrue((folder / 'story.json').is_file())
+        self.assertEqual(self.queue.publications_for_cleanup(), [])
+        self.assertEqual(json.loads((folder / 'youtube-receipt.json').read_text()), confirmed)
+        remote.prune_uploaded_media.assert_called_once()
 
     def test_public_review_uses_an_explicit_approval_action(self):
         self.queue.add([ITEM])

@@ -37,8 +37,9 @@
 }
 
 [data-shorts-main] {
-  position: absolute;
-  inset: 30% 0 17%;
+  /* The frame owns the slot geometry. Authored positioning belongs to its children. */
+  position: absolute !important;
+  inset: 30% 0 17% !important;
   overflow: hidden;
   isolation: isolate;
 }

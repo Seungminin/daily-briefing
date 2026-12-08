@@ -168,6 +168,13 @@ class Queue:
         with self.connect() as db:
             return [dict(row) for row in db.execute('SELECT * FROM previews WHERE video_id=?', (video_id,))]
 
+    def publications_for_cleanup(self):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute('''
+                SELECT video_id, version, sha256, state, approved_visibility FROM jobs
+                WHERE state IN ('dispatched', 'dispatch_uncertain') AND sha256 IS NOT NULL
+            ''')]
+
     def finished(self, job, status, error=None):
         with self.connect() as db:
             db.execute('UPDATE jobs SET state=?, error=? WHERE video_id=? AND version=? AND state=?',

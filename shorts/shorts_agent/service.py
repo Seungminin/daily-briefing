@@ -80,6 +80,16 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def remove_render_media(directory):
+    composition = directory / 'composition'
+    if directory.resolve() != directory or composition.resolve() != composition:
+        raise OSError('The render directory is a link.')
+    (directory / 'video.mp4').unlink(missing_ok=True)
+    (directory / 'video.pending.mp4').unlink(missing_ok=True)
+    if composition.is_dir():
+        shutil.rmtree(composition)
+
+
 def safe_error(exc):
     message = str(exc)
     for key, value in os.environ.items():
@@ -136,6 +146,40 @@ def scan(queue, review, workbook, current):
 class Worker:
     def __init__(self, queue, review, runtime=RUNTIME):
         self.queue, self.review, self.runtime = queue, review, runtime
+
+    def cleanup_uploaded(self):
+        from .github_queue import Approval, GitHub, GitHubQueue, QueueError, confirmed_upload
+
+        jobs = self.queue.publications_for_cleanup()
+        if not jobs:
+            return
+        remote = GitHubQueue(GitHub(os.environ['SHORTS_QUEUE_TOKEN']), os.environ['SHORTS_QUEUE_REPOSITORY'],
+                             os.environ.get('SHORTS_QUEUE_BRANCH') or 'video-queue')
+        videos = self.runtime.resolve() / 'videos'
+        for job in jobs:
+            try:
+                approval = Approval(job['video_id'], job['version'], job['sha256'], job['approved_visibility'])
+                state = remote.state(approval.video_id)
+                if not approval.matches(state.manifest) or not confirmed_upload(approval, state.receipt):
+                    continue
+                directory = videos / approval.video_id / f'v{approval.version}'
+                if directory.resolve() != directory:
+                    raise OSError('The published version directory links away from its expected path.')
+                video = directory / 'video.mp4'
+                if video.resolve() != video or (video.is_file() and digest(video) != approval.sha256):
+                    raise OSError('The local MP4 does not match the published video.')
+                if directory.parent.is_dir():
+                    for earlier in directory.parent.iterdir():
+                        if re.fullmatch(r'v[1-9][0-9]*', earlier.name) and int(earlier.name[1:]) < approval.version:
+                            remove_render_media(earlier)
+                if directory.is_dir():
+                    atomic_json(directory / 'youtube-receipt.json', state.receipt)
+                    remove_render_media(directory)
+                remote.prune_uploaded_media(approval)
+                self.queue.finished(job, 'published')
+                LOG.info('Removed published Shorts media for %s v%s', approval.video_id, approval.version)
+            except (OSError, QueueError) as exc:
+                LOG.warning('Published Shorts cleanup for %s will retry: %s', job['video_id'], safe_error(exc))
 
     def run_one(self, eligible):
         job = self.queue.claim(eligible)
@@ -249,8 +293,15 @@ def daemon():
         stop = threading.Event()
 
         def production_loop():
+            next_cleanup = 0
             while not stop.is_set():
                 if not worker.run_one(('queued', 'ready')):
+                    if time.monotonic() >= next_cleanup:
+                        try:
+                            worker.cleanup_uploaded()
+                        except RuntimeError as exc:
+                            LOG.warning('Cannot check Shorts upload receipts: %s', safe_error(exc))
+                        next_cleanup = time.monotonic() + 300
                     stop.wait(2)
 
         producer = threading.Thread(target=production_loop, name='shorts-renderer', daemon=True)

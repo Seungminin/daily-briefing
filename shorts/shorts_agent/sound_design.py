@@ -38,6 +38,19 @@ def validate_events(events, scenes):
         names.add(name)
 
 
+def _phrase_start(scene, phrase):
+    line = next(line for line in scene['utterances'] if phrase in line['text'])
+    remaining = line['text'].index(phrase)
+    for cue in scene.get('cues', []):
+        if not line['start'] <= cue['start'] < line['end']:
+            continue
+        if remaining < len(cue['text']):
+            word = cue['text'].rfind(' ', 0, remaining) + 1
+            return cue.get('word_starts', {}).get(str(word), cue['start'])
+        remaining -= len(cue['text']) + 1
+    return line['start']
+
+
 def resolve_events(events, timeline, fps):
     scenes = {scene['kind']: scene for scene in timeline['scenes']}
     resolved = []
@@ -46,7 +59,7 @@ def resolve_events(events, timeline, fps):
         anchor = scene['start']
         if event['phrase'] is not None:
             phrase = ' '.join(event['phrase'].split())
-            anchor = next(line['start'] for line in scene['utterances'] if phrase in line['text'])
+            anchor = _phrase_start(scene, phrase)
         start = math.ceil((anchor + event['offset']) * fps - 1e-9) / fps
         if start < scene['end']:
             resolved.append({**event, 'time': start})

@@ -7,8 +7,8 @@ import sys
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
-from .github_queue import (Approval, GitHub, GitHubQueue, QueueError, json_bytes, read_object,
-                           request, require_visibility, required_config)
+from .github_queue import (Approval, GitHub, GitHubQueue, QueueError, confirmed_upload, json_bytes,
+                           read_object, request, require_visibility, required_config)
 
 
 def youtube_id(value):
@@ -216,11 +216,15 @@ def process_upload(queue, approval, youtube, notify):
     status = receipt.get("status")
     if status == "uploading":
         raise QueueError("An upload was already attempted. Check YouTube Studio before recovery.")
+    if not confirmed_upload(approval, receipt):
+        raise QueueError("The private queue contains an invalid upload receipt.")
+    try:
+        queue.prune_uploaded_media(approval)
+    except QueueError as exc:
+        print(f"Shorts media cleanup will need a retry: {exc}", file=sys.stderr)
     if status == "notifying":
         raise QueueError("A Slack notification was already attempted. Check Slack before recovery.")
-    if status not in {"uploaded", "notified"}:
-        raise QueueError("The private queue contains an invalid upload receipt status.")
-    result = youtube_id(receipt.get("youtube_id"))
+    result = receipt["youtube_id"]
     if status == "uploaded":
         notifying = {**receipt, "status": "notifying", "notification_attempt_id": uuid4().hex}
         change_receipt(queue, approval, receipt, notifying)
