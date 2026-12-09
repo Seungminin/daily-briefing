@@ -206,6 +206,9 @@ def _review_prompt(story, samples, contact_sheets, recent):
             'compare using the central visuals alone. Flag a missing link, generic shapes that obscure meaning, '
             'and unlabeled reconstructions which appear to be actual observations or interfaces. '
             'Then use the one-second frames, last frame, supplemental caption frames, and the JSON timings. '
+            'Read the timestamp above the exact panel twice before calling a caption mismatch. In the one-second '
+            'sheets the timestamp in the strip above each frame belongs to that frame, and mechanisms.png crops '
+            'the caption footer. Flag a mismatch only when the exact frame visibly contradicts its matching subtitle. '
             'Check visual hierarchy and density, continuity of the main subject, and whether its motion serves the current '
             'spoken idea. Look for an engaging opening, sensible pacing, and a readable undistorted central subject. '
             'Check the yellow 승테크랩 header, black-and-blue hook on white, and green caption in the white footer. '
@@ -216,10 +219,11 @@ def _review_prompt(story, samples, contact_sheets, recent):
             'A readable paper reference can appear anywhere. If its absence cannot be established from '
             'the supplied samples, record that verification gap in the assessment. Keep styles, shot counts, '
             'palettes, and transitions open. If the frames are incomplete '
-            'or show a technical or editorial error, return one to six actionable Korean problems with '
+            'or show a material technical or editorial error, return one to six actionable Korean problems with '
             'timestamps. Otherwise pass with no problems. Include a short separate assessment of viewer '
             'interest, visual explanation, design finish, and motion and transitions, each in Korean, grounded in specific visible '
-            'moments. Those assessments are advisory and do not determine the gate. Do not infer audience '
+            'moments. Put suggestions about adding detail, emphasis, or alternate staging in that advisory assessment '
+            'when the existing visual already conveys the correct core message at phone size. Do not infer audience '
             'retention or anything you cannot assess from the samples.\n\n' + json.dumps(payload, ensure_ascii=False)
         )
     return (
