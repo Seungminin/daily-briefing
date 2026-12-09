@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 from hashlib import sha256
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -95,25 +95,73 @@ class ReviewPipelineTests(unittest.TestCase):
         self.assertEqual(self.queue.claim()['approved_visibility'], 'public')
         self.assertEqual(respond.call_args.kwargs['text'], '공개 업로드를 요청했습니다.')
 
-    def test_visual_rejection_is_revised_once_and_never_sent_to_slack(self):
+    def test_two_visual_rejections_keep_retrying_until_a_pass_is_sent_to_slack(self):
         direction = {'scenes':[{'direction':{}}]}
         self.queue.add([ITEM])
         rejected = {'passed':False, 'problems':['장면 2에서 자막이 데이터를 가립니다']}
+        accepted = {'passed':True, 'problems':[], 'video_sha256':sha256(b'preview').hexdigest()}
+        now = datetime(2026, 12, 9, 8, 35, tzinfo=KST)
         with patch('shorts_agent.editorial.build_story', return_value=direction) as build, \
              patch('shorts_agent.production.produce') as render, \
-             patch('shorts_agent.visual_qa.review_render', return_value=rejected) as inspect:
+             patch('shorts_agent.visual_qa.review_render', side_effect=[rejected, rejected, accepted]) as inspect:
             def produce(_story, folder):
                 (folder / 'timing.json').write_text('{}', encoding='utf-8')
                 video = folder / 'video.mp4'
                 video.write_bytes(b'preview')
                 return video
             render.side_effect = produce
-            worker = Worker(self.queue, self.review, self.root)
+            worker = Worker(self.queue, self.review, self.root, clock=lambda: now)
             self.assertTrue(worker.run_one(('queued', 'ready')))
             self.assertFalse(worker.run_one(('queued', 'ready')))
-            self.assertEqual(inspect.call_count, 2)
+            self.mock_app.client.files_upload_v2.assert_not_called()
+            worker = Worker(Queue(self.queue.path), self.review, self.root, clock=lambda: now)
+            now += timedelta(minutes=5)
+            self.assertTrue(worker.run_one(('queued', 'ready')))
+            self.assertFalse(worker.run_one(('queued', 'ready')))
+            now += timedelta(minutes=5)
+            self.assertTrue(worker.run_one(('queued', 'ready')))
+            self.assertEqual(inspect.call_count, 3)
             self.assertIn(rejected['problems'][0], build.call_args.kwargs['feedback'])
             self.mock_app.client.files_upload_v2.assert_not_called()
+            self.assertEqual(self.queue.claim(('ready',), now=now.timestamp())['sha256'], accepted['video_sha256'])
+
+    def test_technical_candidate_is_sent_with_revision_controls_at_the_deadline(self):
+        self.queue.add([{**ITEM, 'briefing_date':'2026-12-09'}])
+        job = self.queue.claim()
+        directory = self.root / 'videos' / ITEM['paper_id'] / 'v1'
+        directory.mkdir(parents=True)
+        video = directory / 'video.mp4'
+        video.write_bytes(b'validated video')
+        (directory / 'ffprobe.json').write_text(
+            json.dumps({'caption_boxes_verified':54, 'narration_displacement_ms':0.0}), encoding='utf-8')
+        note = '화면 수치가 논문과 맞는지 한 번 더 확인해 주세요.'
+        story = {**STORY, 'creative': {}}
+        now = datetime(2026, 12, 9, 22, 31, tzinfo=KST)
+        worker = Worker(self.queue, self.review, self.root, clock=lambda: now)
+        worker._keep_review_candidate(directory, story, video, note)
+        video.write_bytes(b'other video')
+        self.queue.retry_render(job, now.timestamp(), note, 'Fix the research labels')
+        api = self.mock_app.client
+        api.files_upload_v2.return_value = {'files':[{'id':'F1','permalink':'https://slack.test/file'}]}
+        api.chat_postMessage.return_value = {'ts':'123.456'}
+        self.assertTrue(worker.run_one(('queued', 'ready')))
+        self.assertTrue(worker.run_one(('queued', 'ready')))
+        self.assertEqual(video.read_bytes(), b'validated video')
+        self.assertIn(note, str(api.chat_postMessage.call_args.kwargs['blocks']))
+        buttons = api.chat_postMessage.call_args.kwargs['blocks'][-1]['elements']
+        self.assertEqual([button['action_id'] for button in buttons], ['shorts_reject'])
+
+    def test_real_render_failure_without_a_candidate_is_reported_once_at_the_deadline(self):
+        self.queue.add([{**ITEM, 'briefing_date':'2026-12-09'}])
+        job = self.queue.claim()
+        now = datetime(2026, 12, 9, 22, 30, tzinfo=KST)
+        self.queue.retry_render(job, now.timestamp(), '영상 규격 검사 실패')
+        worker = Worker(self.queue, self.review, self.root, clock=lambda: now)
+        self.assertTrue(worker.run_one(('queued', 'ready')))
+        self.assertFalse(worker.run_one(('queued', 'ready')))
+        self.mock_app.client.files_upload_v2.assert_not_called()
+        self.mock_app.client.chat_postMessage.assert_called_once()
+        self.assertIn('영상 규격 검사 실패', self.mock_app.client.chat_postMessage.call_args.kwargs['text'])
 
     def test_visual_pass_must_refer_to_the_current_video_bytes(self):
         self.queue.add([ITEM])

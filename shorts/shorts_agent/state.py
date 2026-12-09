@@ -2,6 +2,7 @@
 import json
 import re
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -40,8 +41,16 @@ class Queue:
                 CREATE TABLE IF NOT EXISTS paper_aliases (alias TEXT PRIMARY KEY, video_id TEXT NOT NULL);
             ''')
             db.execute('BEGIN IMMEDIATE')
-            if 'approved_visibility' not in {column['name'] for column in db.execute('PRAGMA table_info(jobs)')}:
-                db.execute("ALTER TABLE jobs ADD COLUMN approved_visibility TEXT NOT NULL DEFAULT 'private'")
+            columns = {column['name'] for column in db.execute('PRAGMA table_info(jobs)')}
+            for name, declaration in {
+                'approved_visibility': "TEXT NOT NULL DEFAULT 'private'",
+                'retry_at': 'REAL NOT NULL DEFAULT 0',
+                'retry_count': 'INTEGER NOT NULL DEFAULT 0',
+                'retry_feedback': 'TEXT',
+                'review_note': 'TEXT',
+            }.items():
+                if name not in columns:
+                    db.execute(f'ALTER TABLE jobs ADD COLUMN {name} {declaration}')
             if 'visibility' not in {column['name'] for column in db.execute('PRAGMA table_info(previews)')}:
                 db.execute("ALTER TABLE previews ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'")
 
@@ -87,12 +96,13 @@ class Queue:
                 db.executemany('INSERT OR IGNORE INTO paper_aliases VALUES (?, ?)',
                                [(alias, key) for alias in aliases])
 
-    def claim(self, eligible=tuple(WORK)):
+    def claim(self, eligible=tuple(WORK), *, now=None):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             slots = ','.join('?' for _ in eligible)
-            row = db.execute(f'SELECT * FROM jobs WHERE state IN ({slots}) ORDER BY rowid LIMIT 1',
-                             eligible).fetchone()
+            row = db.execute(f'''SELECT * FROM jobs WHERE state IN ({slots}) AND retry_at<=?
+                ORDER BY CASE state WHEN 'ready' THEN 0 ELSE 1 END, rowid LIMIT 1''',
+                (*eligible, time.time() if now is None else now)).fetchone()
             if row is None:
                 return None
             job = dict(row)
@@ -100,12 +110,20 @@ class Queue:
             db.execute('UPDATE jobs SET state=? WHERE video_id=?', (job['state'], job['video_id']))
             return job
 
-    def rendered(self, job, digest):
+    def retry_render(self, job, when, error, feedback=None):
+        with self.connect() as db:
+            db.execute("""UPDATE jobs SET state='queued', retry_at=?, retry_count=retry_count+1,
+                error=?, retry_feedback=? WHERE video_id=? AND version=? AND state='rendering'""",
+                       (when, error, feedback, job['video_id'], job['version']))
+
+    def rendered(self, job, digest, *, review_note=None):
         if not re.fullmatch('[a-f0-9]{64}', digest):
             raise ValueError('Invalid video hash')
         with self.connect() as db:
-            db.execute("UPDATE jobs SET state='ready', sha256=? WHERE video_id=? AND version=? AND state='rendering'",
-                       (digest, job['video_id'], job['version']))
+            db.execute("""UPDATE jobs SET state='ready', sha256=?, review_note=?, retry_at=0,
+                retry_count=0, retry_feedback=NULL, error=NULL
+                WHERE video_id=? AND version=? AND state='rendering'""",
+                       (digest, review_note, job['video_id'], job['version']))
 
     def reviewed(self, job, file_id, message_ts):
         with self.connect() as db:
@@ -134,12 +152,13 @@ class Queue:
             return False
         with self.connect() as db:
             row = db.execute('''UPDATE jobs SET state=?, feedback=?, approved_by=?, approved_visibility=?,
-                version=version+?, sha256=CASE WHEN ? THEN NULL ELSE sha256 END
-                WHERE video_id=? AND version=? AND state='review'
+                version=version+?, sha256=CASE WHEN ? THEN NULL ELSE sha256 END,
+                retry_at=0, retry_count=0, retry_feedback=NULL, review_note=NULL
+                WHERE video_id=? AND version=? AND state='review' AND (NOT ? OR review_note IS NULL)
                 AND EXISTS (SELECT 1 FROM previews WHERE video_id=jobs.video_id AND version=jobs.version
                     AND (? IS NULL OR message_ts=?) AND (NOT ? OR visibility=?))''',
                 (ACTIONS[action], feedback, user if approving else None, visibility if approving else 'private',
-                 int(action == 'revise'), action == 'revise', video_id, version, message_ts, message_ts,
+                 int(action == 'revise'), action == 'revise', video_id, version, approving, message_ts, message_ts,
                  approving, visibility))
             if row.rowcount == 1 and action == 'revise':
                 db.execute("""INSERT INTO revision_cards SELECT video_id, version FROM previews

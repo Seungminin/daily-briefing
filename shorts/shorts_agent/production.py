@@ -650,6 +650,9 @@ def produce(story: dict, directory: Path) -> Path:
         probe["integrated_lufs"] = _check_loudness(ffmpeg, pending_video, env)
     if original and any(scene["speech"] for scene in scenes):
         probe["narration_displacement_ms"] = _check_narration_sync(ffmpeg, narration, pending_video, env)
+    if original and "data-shorts-caption" in story["creative"]["html"]:
+        from .visual_qa import check_caption_boxes
+        probe["caption_boxes_verified"] = check_caption_boxes(story, timeline, pending_video, ffmpeg, env, FPS)
     if "visual_plan" in story:
         report = _visual_review({**story, "scenes": scenes[:-1]}, assets)
     if original or "visual_plan" in story:

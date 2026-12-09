@@ -8,7 +8,7 @@ import shutil
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime, time as wall_time
+from datetime import date, datetime, time as wall_time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -20,6 +20,7 @@ RUNTIME = ROOT / 'runtime'
 KST = ZoneInfo('Asia/Seoul')
 BRIEFING_START = wall_time(8, 30)
 RESEARCH_DEADLINE = wall_time(9)
+LAST_RENDER_RETRY = wall_time(22, 30)
 LOG = logging.getLogger('shorts')
 FAILURES = {'rendering':'render_failed', 'posting':'review_uncertain',
             'dispatching':'dispatch_uncertain', 'cancelling':'cancel_failed'}
@@ -86,6 +87,8 @@ def remove_render_media(directory):
         raise OSError('The render directory is a link.')
     (directory / 'video.mp4').unlink(missing_ok=True)
     (directory / 'video.pending.mp4').unlink(missing_ok=True)
+    (directory / 'review-candidate.mp4').unlink(missing_ok=True)
+    (directory / 'review-candidate.pending.mp4').unlink(missing_ok=True)
     if composition.is_dir():
         shutil.rmtree(composition)
 
@@ -144,8 +147,9 @@ def scan(queue, review, workbook, current):
 
 
 class Worker:
-    def __init__(self, queue, review, runtime=RUNTIME):
+    def __init__(self, queue, review, runtime=RUNTIME, *, clock=None):
         self.queue, self.review, self.runtime = queue, review, runtime
+        self.clock = clock or (lambda: datetime.now(KST))
 
     def cleanup_uploaded(self):
         from .github_queue import Approval, GitHub, GitHubQueue, QueueError, confirmed_upload
@@ -181,8 +185,152 @@ class Worker:
             except (OSError, QueueError) as exc:
                 LOG.warning('Published Shorts cleanup for %s will retry: %s', job['video_id'], safe_error(exc))
 
+    def _retry_deadline(self, job, now):
+        day = now.date()
+        if job['version'] == 1 and job['item'].get('briefing_date'):
+            day = date.fromisoformat(job['item']['briefing_date'])
+        elif job['retry_at']:
+            day = datetime.fromtimestamp(job['retry_at'], KST).date()
+        return datetime.combine(day, LAST_RENDER_RETRY, tzinfo=KST)
+
+    def _keep_review_candidate(self, directory, story, video, note):
+        probe_file = directory / 'ffprobe.json'
+        if 'creative' not in story or not probe_file.is_file():
+            return
+        with probe_file.open(encoding='utf-8') as stream:
+            probe = json.load(stream)
+        if not probe.get('caption_boxes_verified') or 'narration_displacement_ms' not in probe:
+            return
+        checksum = digest(video)
+        pending = directory / 'review-candidate.pending.mp4'
+        shutil.copyfile(video, pending)
+        if digest(pending) != checksum:
+            pending.unlink(missing_ok=True)
+            raise RuntimeError('Video changed while saving the review candidate')
+        pending.replace(directory / 'review-candidate.mp4')
+        files = {}
+        for name in ('timing.json', 'media-sources.json', 'visual-qa.json'):
+            source = directory / name
+            if source.is_file():
+                value = json.loads(source.read_text(encoding='utf-8'))
+                if name != 'visual-qa.json' or value.get('video_sha256') == checksum:
+                    files[name] = value
+        atomic_json(directory / 'review-candidate.json',
+                    {'story': story, 'sha256': checksum, 'note': note, 'files': {**files, 'ffprobe.json': probe}})
+
+    def _finish_render_day(self, job, directory, error):
+        candidate = directory / 'review-candidate.mp4'
+        manifest = directory / 'review-candidate.json'
+        if candidate.is_file() and manifest.is_file():
+            saved = json.loads(manifest.read_text(encoding='utf-8'))
+            if digest(candidate) == saved['sha256']:
+                pending = directory / 'video.pending.mp4'
+                shutil.copyfile(candidate, pending)
+                pending.replace(directory / 'video.mp4')
+                for name, value in saved['files'].items():
+                    atomic_json(directory / name, value)
+                atomic_json(directory / 'story.json', saved['story'])
+                self.queue.rendered(job, saved['sha256'], review_note=saved['note'])
+                candidate.unlink(missing_ok=True)
+                LOG.info('Saved the pending visual review preview for %s', job['video_id'])
+                return
+        self.queue.finished(job, 'render_failed', error)
+        try:
+            self.review.send_render_failure(job, error)
+        except Exception as exc:
+            LOG.error('Could not send render failure notice for %s: %s', job['video_id'], safe_error(exc))
+
+    def _retry_render(self, job, directory, error, feedback):
+        now = self.clock()
+        deadline = self._retry_deadline(job, now)
+        if now >= deadline:
+            self._finish_render_day(job, directory, error)
+            return
+        delay = timedelta(seconds=min(900, 30 * 2 ** min(job['retry_count'], 5)))
+        then = min(now + delay, deadline)
+        self.queue.retry_render(job, then.timestamp(), error, feedback)
+        LOG.warning('Shorts %s v%s retry %s at %s: %s',
+                    job['video_id'], job['version'], job['retry_count'] + 1, then.isoformat(), error)
+
+    def _render(self, job, directory, story_path, path):
+        from .editorial import build_story
+        from .production import MediaError, NarrationTimingError, produce
+        from .visual_qa import CaptionTimingError, VisualQAError, review_render
+
+        directory.mkdir(parents=True, exist_ok=True)
+        feedback = job['retry_feedback']
+        now = self.clock()
+        if job['retry_count'] and now >= self._retry_deadline(job, now):
+            self._finish_render_day(job, directory, job['error'] or '당일 재제작 시간 내 검수를 마치지 못했습니다.')
+            return
+
+        story = json.loads(story_path.read_text(encoding='utf-8')) if story_path.is_file() else None
+        if story is None or feedback:
+            previous = story
+            if previous is None and job['version'] > 1:
+                prior = directory.parent / f"v{job['version'] - 1}" / 'story.json'
+                previous = json.loads(prior.read_text(encoding='utf-8'))
+            combined = '\n'.join(filter(None, [job['feedback'], feedback])) or None
+            try:
+                story = build_story(job['item'], directory / 'editorial', feedback=combined, previous=previous)
+            except Exception as exc:
+                self._retry_render(job, directory, safe_error(exc), feedback)
+                return
+            atomic_json(story_path, story)
+
+        # An unavailable visual reviewer can be retried using the same encoded MP4.
+        if feedback != '' or not path.is_file():
+            try:
+                output = produce(story, directory)
+            except (NarrationTimingError, CaptionTimingError) as exc:
+                self._retry_render(job, directory, safe_error(exc),
+                                   f'Correct this measured narration or caption problem. Preserve the verified facts '
+                                   f'and visual intent. {exc}')
+                return
+            except MediaError as exc:
+                error = safe_error(exc)
+                # Browser composition errors call for different markup, not an identical render.
+                feedback = None
+                if isinstance(story.get('creative'), dict) and re.match(r'node(?:\.exe)? failed\.', str(exc), re.I):
+                    feedback = ('Repair the paper-specific HTML, CSS or JavaScript so HyperFrames renders it. '
+                                'Keep the verified claims, recognisable opening and spoken timing. ' + error)
+                self._retry_render(job, directory, error, feedback)
+                return
+            if output.resolve() != path.resolve():
+                raise RuntimeError('Unexpected video output path')
+
+        checksum = digest(path)
+        if 'creative' in story:
+            sources = json.loads((directory / 'media-sources.json').read_text(encoding='utf-8'))
+            story['youtube']['media_sources'] = sources
+            from .youtube_upload import upload_metadata
+            upload_metadata(story)
+            atomic_json(story_path, story)
+        if 'creative' in story or (story.get('scenes') and 'direction' in story['scenes'][0]):
+            timeline = json.loads((directory / 'timing.json').read_text(encoding='utf-8'))
+            try:
+                report = review_render(story, directory, path, timeline)
+            except VisualQAError as exc:
+                if digest(path) != checksum:
+                    raise RuntimeError('Video changed during visual review') from exc
+                problem = safe_error(exc)
+                self._keep_review_candidate(directory, story, path, problem)
+                self._retry_render(job, directory, problem, '')
+                return
+            if digest(path) != checksum or (report['passed'] and report.get('video_sha256') != checksum):
+                raise RuntimeError('Video changed after visual review')
+            if not report['passed']:
+                problems = '\n'.join(report['problems'])
+                self._keep_review_candidate(directory, story, path, problems)
+                self._retry_render(job, directory, problems,
+                                   f'Fix these findings from the last rendered video. Preserve the verified claims, '
+                                   f'duration and measured timing.\n{problems}')
+                return
+        self.queue.rendered(job, checksum)
+        (directory / 'review-candidate.mp4').unlink(missing_ok=True)
+
     def run_one(self, eligible):
-        job = self.queue.claim(eligible)
+        job = self.queue.claim(eligible, now=self.clock().timestamp())
         if job is None:
             return False
         directory = self.runtime / 'videos' / job['video_id'] / f"v{job['version']}"
@@ -190,58 +338,7 @@ class Worker:
         path = directory / 'video.mp4'
         try:
             if job['state'] == 'rendering':
-                from .editorial import build_story
-                from .production import NarrationTimingError, produce
-                from .visual_qa import review_render
-                directory.mkdir(parents=True, exist_ok=True)
-                if story_path.is_file():
-                    story = json.loads(story_path.read_text(encoding='utf-8'))
-                else:
-                    previous = None
-                    if job['version'] > 1:
-                        prior = directory.parent / f"v{job['version'] - 1}" / 'story.json'
-                        previous = json.loads(prior.read_text(encoding='utf-8'))
-                    story = build_story(job['item'], directory / 'editorial',
-                                        feedback=job['feedback'], previous=previous)
-                    atomic_json(story_path, story)
-                audio_retry = False
-                visual_retry = False
-                while True:
-                    try:
-                        output = produce(story, directory)
-                    except NarrationTimingError as exc:
-                        if audio_retry:
-                            raise
-                        audio_retry = True
-                        instructions = ("Adjust the spoken Korean, synchronized subtitles, or authored pauses "
-                                        f"to fit the measured timeline. Preserve the verified facts and visual intent. {exc}")
-                    else:
-                        if 'creative' not in story and (not story.get('scenes') or 'direction' not in story['scenes'][0]):
-                            break
-                        timeline = json.loads((directory / 'timing.json').read_text(encoding='utf-8'))
-                        report = review_render(story, directory, output, timeline)
-                        if report['passed']:
-                            if report['video_sha256'] != digest(output):
-                                raise RuntimeError('Video changed after visual review')
-                            break
-                        problems = '; '.join(report['problems'])
-                        if visual_retry:
-                            raise RuntimeError(f'Visual review rejected the revised render: {problems}')
-                        visual_retry = True
-                        instructions = ("Fix these issues found in the rendered video. Preserve verified paper claims "
-                                        f"and keep subtitle and motion timing aligned. Review findings: {problems}")
-                    feedback = "\n".join(filter(None, [job['feedback'], instructions]))
-                    story = build_story(job['item'], directory / 'editorial', feedback=feedback, previous=story)
-                    atomic_json(story_path, story)
-                if output.resolve() != path.resolve():
-                    raise RuntimeError('Unexpected video output path')
-                if 'creative' in story:
-                    sources = json.loads((directory / 'media-sources.json').read_text(encoding='utf-8'))
-                    story['youtube']['media_sources'] = sources
-                    from .youtube_upload import upload_metadata
-                    upload_metadata(story)
-                    atomic_json(story_path, story)
-                self.queue.rendered(job, digest(path))
+                self._render(job, directory, story_path, path)
             elif job['state'] == 'posting':
                 if digest(path) != job['sha256']:
                     raise RuntimeError('Video changed between rendering and review')
@@ -268,7 +365,10 @@ class Worker:
                 self.queue.finished(job, 'cancelled')
         except Exception as exc:
             message = safe_error(exc)
-            self.queue.finished(job, FAILURES[job['state']], message)
+            if job['state'] == 'rendering':
+                self._retry_render(job, directory, message, None)
+            else:
+                self.queue.finished(job, FAILURES[job['state']], message)
             LOG.error('%s v%s %s: %s', job['video_id'], job['version'], job['state'], message)
         return True
 

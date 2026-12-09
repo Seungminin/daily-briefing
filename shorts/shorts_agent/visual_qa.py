@@ -38,6 +38,40 @@ class VisualQAError(RuntimeError):
     """The reviewer could not produce a reliable verdict."""
 
 
+class CaptionTimingError(VisualQAError):
+    """The encoded caption boxes disagree with the measured timeline."""
+
+
+def check_caption_boxes(story, timeline, video, ffmpeg, env, fps):
+    """Check the fixed magazine footer on the actual MP4, without model interpretation."""
+    import numpy as np
+
+    samples = _sample_frames(story, timeline, fps)
+    select = '+'.join(f"eq(n,{sample['frame']})" for sample in samples)
+    # Downsample the white footer and detect the area of the dark caption pill.
+    width, height = 270, 75
+    filters = f"select='{select}',crop=iw:300:0:1610,scale={width}:{height},format=gray"
+    try:
+        decoded = subprocess.run(
+            [ffmpeg, '-nostdin', '-v', 'error', '-threads', '1', '-i', str(video), '-an',
+             '-filter_threads', '1', '-vf', filters, '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'],
+            capture_output=True, check=True, timeout=90, env=env,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise VisualQAError('Could not decode the encoded caption footer') from exc
+    if len(decoded.stdout) != len(samples) * width * height:
+        raise VisualQAError('The encoded caption footer did not return all sampled frames')
+    pixels = np.frombuffer(decoded.stdout, dtype=np.uint8).reshape(len(samples), width * height)
+    present = (pixels < 128).sum(axis=1) > 100
+    mismatches = [sample['seconds'] for sample, visible in zip(samples, present)
+                  if bool(sample['subtitle']) != visible]
+    if mismatches:
+        positions = ', '.join(f'{seconds:.2f}s' for seconds in mismatches[:6])
+        raise CaptionTimingError(f'Encoded caption visibility does not match narration at {positions}')
+    return len(samples)
+
+
 def _sample_frames(story, timeline, fps):
     scenes = story['scenes']
     timings = timeline.get('scenes')
@@ -193,6 +227,13 @@ def _review_prompt(story, samples, contact_sheets, recent):
     }
     if 'creative' in story:
         payload['concept'] = story['creative']['concept']
+        caption_check = (
+            'The encoded magazine caption footer is checked independently against the sampled timeline before review. '
+            'Assess visible caption wording and legibility. Leave the presence or absence of the caption box to that '
+            'frame-level check. The mechanisms sheet crops the footer. '
+        ) if 'data-shorts-caption' in story['creative'].get('html', '') else (
+            'Compare a caption to the exact panel with the matching timestamp. '
+        )
         mascot_check = ''
         if 'data-shorts-mascot' in story['creative'].get('html', ''):
             mascot_check = (
@@ -206,9 +247,7 @@ def _review_prompt(story, samples, contact_sheets, recent):
             'compare using the central visuals alone. Flag a missing link, generic shapes that obscure meaning, '
             'and unlabeled reconstructions which appear to be actual observations or interfaces. '
             'Then use the one-second frames, last frame, supplemental caption frames, and the JSON timings. '
-            'Read the timestamp above the exact panel twice before calling a caption mismatch. In the one-second '
-            'sheets the timestamp in the strip above each frame belongs to that frame, and mechanisms.png crops '
-            'the caption footer. Flag a mismatch only when the exact frame visibly contradicts its matching subtitle. '
+            f'{caption_check}'
             'Check visual hierarchy and density, continuity of the main subject, and whether its motion serves the current '
             'spoken idea. Look for an engaging opening, sensible pacing, and a readable undistorted central subject. '
             'Check the yellow 승테크랩 header, black-and-blue hook on white, and green caption in the white footer. '

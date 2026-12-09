@@ -39,6 +39,7 @@ def source_link(url):
 
 def blocks(job, story, permalink, request, visibility):
     key = f"{job['video_id']}:{job['version']}"
+    note = job.get('review_note')
     youtube_details = []
     if 'youtube' in story:
         from .youtube_upload import upload_metadata
@@ -47,20 +48,24 @@ def blocks(job, story, permalink, request, visibility):
             {'type': 'section', 'text': text(description[start:start + 2900])}
             for start in range(0, len(description), 2900)
         ]
+    actions = [
+        {'type':'button','action_id':'shorts_reject','text':text('거절 / 수정'),
+         'style':'danger','value':key},
+    ]
+    if not note:
+        actions.insert(0, {
+            'type':'button','action_id':'shorts_approve_public' if visibility == 'public' else 'shorts_approve',
+            'text':text(f'{VISIBILITY_LABELS[visibility]} 업로드 승인'), 'style':'primary','value':key,
+        })
     return [
         {'type':'header', 'text':text(story['title'][:150])},
         {'type':'section', 'text':{'type':'mrkdwn', 'text':(
             f"{request}\n버전 {job['version']} · SHA-256 `{job['sha256'][:12]}`\n"
             f"{source_link(story['source_url'])} · <{permalink}|MP4 미리보기>"
         )}},
+        *([{'type':'section', 'text':text(f'자동 검수에서 확인이 필요한 부분\n{note}')}] if note else []),
         *youtube_details,
-        {'type':'actions', 'elements':[
-            {'type':'button','action_id':'shorts_approve_public' if visibility == 'public' else 'shorts_approve',
-             'text':text(f'{VISIBILITY_LABELS[visibility]} 업로드 승인'),
-             'style':'primary','value':key},
-            {'type':'button','action_id':'shorts_reject','text':text('거절 / 수정'),
-             'style':'danger','value':key},
-        ]},
+        {'type':'actions', 'elements':actions},
     ]
 
 
@@ -175,6 +180,14 @@ class Review:
         self.app.client.chat_postMessage(channel=self.channel, text=f'{self.mentions} {day} · {reason}',
                                          unfurl_links=False, unfurl_media=False)
 
+    def send_render_failure(self, job, reason):
+        title = escape(job['item']['title'][:150], quote=False)
+        reason = escape(reason, quote=False)
+        self.app.client.chat_postMessage(
+            channel=self.channel, text=f'{self.mentions} 오늘 쇼츠를 제작하지 못했습니다.\n{title}\n{reason}',
+            unfurl_links=False, unfurl_media=False,
+        )
+
     def connect(self):
         identity = self.app.client.auth_test()
         if not identity.get('bot_id') or (self.team and identity['team_id'] != self.team):
@@ -194,6 +207,8 @@ class Review:
         if not file.get('permalink'):
             file = client.files_info(file=file['id'])['file']
         label = '수정 영상 재검수 요청' if job['version'] > 1 else '새 영상 검수 요청'
+        if job.get('review_note'):
+            label = '자동 검수에서 수정이 필요한 영상 미리보기'
         request = f'{self.mentions} {label}'
         message = client.chat_postMessage(channel=self.channel, text=f'{request} · {escape(title, quote=False)}',
                                           blocks=blocks(job, story, file['permalink'], request, visibility),

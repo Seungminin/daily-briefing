@@ -60,6 +60,18 @@ class ReviewStateTests(unittest.TestCase):
         self.assertEqual((job['state'], job['approved_by'], job['sha256']), ('dispatching', 'U1', '0' * 64))
         self.assertIsNone(self.queue.claim())
 
+    def test_candidate_card_for_unresolved_findings_allows_revision_but_not_approval(self):
+        job = self.queue.claim()
+        self.queue.rendered(job, '0' * 64, review_note='화면 수치를 다시 확인해 주세요.')
+        posting = self.queue.claim(('ready',))
+        self.assertEqual(posting['review_note'], '화면 수치를 다시 확인해 주세요.')
+        self.queue.preview_uploaded(posting, 'F1', visibility='public')
+        self.queue.reviewed(posting, 'F1', '123.456')
+        self.assertFalse(self.queue.act(ITEM['paper_id'], 1, 'approve', 'U1',
+                                        visibility='public', message_ts='123.456'))
+        self.assertTrue(self.queue.act(ITEM['paper_id'], 1, 'revise', 'U1', '수치를 확인해 주세요.'))
+        self.assertIsNone(self.queue.claim()['review_note'])
+
     def test_cancel_keeps_dedup_and_does_not_dispatch(self):
         self.review()
         self.assertTrue(self.queue.act(ITEM['paper_id'], 1, 'cancel', 'U1'))
