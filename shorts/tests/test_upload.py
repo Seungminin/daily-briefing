@@ -80,11 +80,20 @@ class UploadTests(unittest.TestCase):
         manifest["youtube"]["media_sources"] = [{
             "credit": "Pixabay / contributor", "url": "https://pixabay.com/videos/id-191304/",
             "license_url": "https://pixabay.com/service/terms/", "kind": "video",
+        }, {
+            "credit": "Tech Live — Kevin MacLeod (excerpt, fades and level changes)",
+            "url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1700030",
+            "license_url": "https://creativecommons.org/licenses/by/4.0/", "kind": "bgm",
+        }, {
+            "credit": "Original sound effects", "url": "https://example.org/sfx",
+            "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "kind": "sfx",
         }]
         description = upload_metadata(manifest)["snippet"]["description"]
-        self.assertIn("영상 소재 출처", description)
-        self.assertIn("Pixabay / contributor · https://pixabay.com/videos/id-191304/", description)
-        self.assertIn("https://pixabay.com/service/terms/", description)
+        self.assertNotIn("영상 소재 출처", description)
+        self.assertNotIn("Pixabay / contributor", description)
+        self.assertNotIn("Original sound effects", description)
+        self.assertIn("Tech Live — Kevin MacLeod", description)
+        self.assertIn("https://creativecommons.org/licenses/by/4.0/", description)
         manifest["youtube"]["discussion"] = [
             {"text": "데이터를 어떤 모양으로 보여주면 모델이 신용 위험을 더 잘 읽을까요?", "source_refs": ["data"]},
             {"text": "연구진은 같은 입력을 서로 다른 형태로 제시해 비교했습니다.", "source_refs": ["table2"]},
@@ -93,7 +102,8 @@ class UploadTests(unittest.TestCase):
         discussion = "\n\n".join(paragraph["text"] for paragraph in manifest["youtube"]["discussion"])
         self.assertIn(f"원문: https://example.org/paper\n\n{discussion}\n\n한계:", description)
         self.assertNotIn("기준 AUC 0.703", description)
-        self.assertIn("영상 소재 출처", description)
+        self.assertNotIn("영상 소재 출처", description)
+        self.assertIn("Tech Live — Kevin MacLeod", description)
         manifest["youtube"]["topic_hashtags"] = ["#ai", "#금융"]
         description = upload_metadata(manifest)["snippet"]["description"]
         self.assertEqual(description.split().count("#AI"), 1)

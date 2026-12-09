@@ -27,7 +27,7 @@ Set-Location shorts
 
 실제 MP4에서 1080×1920, H.264/AAC, 45–60초, 음량을 검사한다. [영상 검수](skills/research-shorts-render-qa/SKILL.md)는 인코딩된 프레임을 원문 근거와 자막 시각에 대조하고 `visual-qa.json`에 판정과 영상 해시를 남긴다. 흥미도, 설명력, 디자인 완성도에 대한 관찰은 별도로 기록한다. 기존에 저장된 스토리는 이전 방식으로 재생성할 수 있다. [렌더러 설치](media/setup.ps1)
 
-실사 이미지나 영상은 장면을 직접 설명하는 경우에 검색한다. Pixabay API를 쓰려면 Shorts의 `.env`에 `SHORTS_PIXABAY_API_KEY`를 설정한다. 검색 결과는 24시간 캐시한다. 태그로 후보를 고른 뒤 계획한 세로 크롭의 해상도, 노출, 대비와 디테일을 비교한다. 소재의 제작자·원본·라이선스는 버전별 메타데이터와 YouTube 설명에 기록한다. 영상에는 논문 출처를 표시한다. 적합한 소재가 없으면 원문에 근거한 시각화를 사용한다. [Pixabay API](https://pixabay.com/api/docs/) · [Pixabay 라이선스](https://pixabay.com/service/license-summary/)
+실사 이미지나 영상은 장면을 직접 설명하는 경우에 검색한다. Pixabay API를 쓰려면 Shorts의 `.env`에 `SHORTS_PIXABAY_API_KEY`를 설정한다. 검색 결과는 24시간 캐시한다. 태그로 후보를 고른 뒤 계획한 세로 크롭의 해상도, 노출, 대비와 디테일을 비교한다. 소재의 제작자·원본·라이선스는 버전별 메타데이터에 기록한다. YouTube 설명란에는 라이선스상 표기가 필요한 크레딧을 짧게 표시한다. 영상에는 논문 출처를 표시한다. 적합한 소재가 없으면 원문에 근거한 시각화를 사용한다. [Pixabay API](https://pixabay.com/api/docs/) · [Pixabay 라이선스](https://pixabay.com/service/license-summary/)
 
 새 영상은 첫 화면에 승테크랩 곰 마스코트를 보여 준다. 제작자는 제공된 투명 포즈를 고르고, 배경과 움직임은 논문의 질문과 설명에 맞춰 설계한다.
 
@@ -45,7 +45,7 @@ Set-Location shorts
 3. Google Cloud Console에서 YouTube Data API v3를 켠다. Google Auth Platform에서 동의 화면과 시청자 설정을 완료하고 YouTube 채널 계정을 허용한다. **Desktop app** OAuth 클라이언트를 만든 뒤 다운로드한 JSON을 `%LOCALAPPDATA%\AI-Research-Shorts\secrets\youtube-oauth-client.json`에 보관한다. [Google 데스크톱 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app)
 4. `shorts` 폴더에서 `.\.venv\Scripts\python.exe -m pip install google-auth-oauthlib==1.5.0`을 한 번 실행하고, `.\.venv\Scripts\python.exe -B -m shorts_agent.youtube_oauth`를 실행한다. 열린 브라우저에서 업로드할 YouTube 채널을 관리하는 계정으로 로그인하고 업로드 권한을 승인한다. 같은 비공개 폴더의 `youtube-upload.env`에 GitHub Secrets에 넣을 세 값이 저장된다. 외부 앱의 동의 화면이 Testing 상태면 YouTube 범위의 Refresh Token은 7일 후 만료된다. [Google OAuth 토큰 수명](https://developers.google.com/identity/protocols/oauth2#expiration)
 5. 비공개 업로드 저장소의 **Settings → Secrets and variables → Actions**에서 Repository Secrets `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`, `SHORTS_SLACK_BOT_TOKEN`을 등록한다. Repository Variables에는 `SHORTS_SLACK_CHANNEL_ID`를 넣는다. `SHORTS_QUEUE_BRANCH`는 기본값 `video-queue`를 바꿀 때만 설정한다. 서버 `.env`에도 같은 브랜치명을 사용한다. [GitHub Actions Secrets](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions)
-6. 정기 제작본과 수정본은 Slack의 **공개 업로드 승인**을 받은 뒤 YouTube에 공개한다. 비공개로 승인된 기존 버전은 해당 범위로 업로드한다. `workflow_dispatch` 작업은 비공개 큐에서 승인 범위, 최신 버전, MP4의 SHA-256을 다시 확인하고 YouTube에서 공개 상태가 일치할 때 완료 링크를 보낸다. 설명란의 원문 링크 아래에 연구의 질문, 접근법, 결과의 의미를 자연스러운 문단으로 쓰고 한계, 소재 출처, AI 고지, 주제 태그를 덧붙인다. 큐의 `research-shorts/<video_id>/receipt.json`이 `uploading`에 남으면 YouTube Studio에서 업로드 여부를 먼저 대조한다. `uploaded`에서 재실행하면 Slack 알림만 처리한다. `notifying`에 남으면 Slack 채널 이력을 확인한다. [YouTube `videos.insert`](https://developers.google.com/youtube/v3/docs/videos/insert)
+6. 정기 제작본과 수정본은 Slack의 **공개 업로드 승인**을 받은 뒤 YouTube에 공개한다. 비공개로 승인된 기존 버전은 해당 범위로 업로드한다. `workflow_dispatch` 작업은 비공개 큐에서 승인 범위, 최신 버전, MP4의 SHA-256을 다시 확인하고 YouTube에서 공개 상태가 일치할 때 완료 링크를 보낸다. 설명란의 원문 링크 아래에 연구의 질문, 접근법, 결과의 의미를 자연스러운 문단으로 쓰고 한계, AI 고지, 필수 크레딧, 주제 태그를 덧붙인다. 큐의 `research-shorts/<video_id>/receipt.json`이 `uploading`에 남으면 YouTube Studio에서 업로드 여부를 먼저 대조한다. `uploaded`에서 재실행하면 Slack 알림만 처리한다. `notifying`에 남으면 Slack 채널 이력을 확인한다. [YouTube `videos.insert`](https://developers.google.com/youtube/v3/docs/videos/insert)
 
 ## 상시 실행과 점검
 

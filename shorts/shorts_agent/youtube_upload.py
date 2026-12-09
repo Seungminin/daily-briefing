@@ -23,6 +23,11 @@ class SlackRejected(QueueError):
 
 FIXED_TAGS = ("#AI", "#금융")
 OPENING_TAGS = ("#논문한컷", "#연구쇼츠", "#Shorts", *FIXED_TAGS)
+OPTIONAL_CREDIT_LICENSES = {
+    "https://pixabay.com/service/terms",
+    "https://pixabay.com/service/license-summary",
+    "https://creativecommons.org/publicdomain/zero/1.0",
+}
 DISCLOSURES = (
     "영상의 수치는 논문에서 보고된 결과이며, 적용 가능성은 AI의 해석입니다.",
     "이 영상의 음성·그래픽은 AI로 생성되었습니다.",
@@ -72,16 +77,19 @@ def _structured_description(data, source):
     media = data.get("media_sources", [])
     if not isinstance(media, list) or any(not isinstance(entry, dict) for entry in media):
         raise QueueError("YouTube media sources must be structured.")
-    credits = [f"• {_description_line(entry.get('credit'))} · {_description_line(entry.get('url'))} "
-               f"· {_description_line(entry.get('license_url'))}" for entry in media]
+    credits = []
+    for entry in media:
+        credit, url, license_url = (_description_line(entry.get(field)) for field in ("credit", "url", "license_url"))
+        if license_url.rstrip("/").casefold() not in OPTIONAL_CREDIT_LICENSES:
+            credits.append(f"{credit} · {url} · {license_url}")
     return "\n".join([
         " ".join(OPENING_TAGS), _description_line(summary), "",
         f"논문: {paper_title}", f"저자·소속: {authors} · {affiliation}", f"발표일: {day}",
         f"원문: {_description_line(source)}", "",
         *discussion_lines,
         f"한계: {_description_line(limitation.get('text'))}", "",
-        *(["영상 소재 출처", *credits, ""] if credits else []),
-        *DISCLOSURES, *(["", " ".join(topic_tags)] if topic_tags else []),
+        *DISCLOSURES, *(["", *credits] if credits else []),
+        *(["", " ".join(topic_tags)] if topic_tags else []),
     ])
 
 
