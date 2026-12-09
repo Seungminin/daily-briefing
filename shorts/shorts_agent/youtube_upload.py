@@ -21,7 +21,8 @@ class SlackRejected(QueueError):
     """Slack explicitly declined the post, which can be safely retried."""
 
 
-OPENING_TAGS = ("#논문한컷", "#연구쇼츠", "#Shorts")
+FIXED_TAGS = ("#AI", "#금융")
+OPENING_TAGS = ("#논문한컷", "#연구쇼츠", "#Shorts", *FIXED_TAGS)
 DISCLOSURES = (
     "영상의 수치는 논문에서 보고된 결과이며, 적용 가능성은 AI의 해석입니다.",
     "이 영상의 음성·그래픽은 AI로 생성되었습니다.",
@@ -102,7 +103,10 @@ def upload_metadata(manifest):
         if (not isinstance(description, str) or not isinstance(hashtags, list)
                 or not all(isinstance(tag, str) for tag in hashtags)):
             raise QueueError("The approved YouTube metadata is invalid.")
-        tags = " ".join(f"#{tag.strip().lstrip('#')}" for tag in hashtags if tag.strip().lstrip("#"))
+        fixed = {tag.casefold() for tag in FIXED_TAGS}
+        topics = [tag.strip().lstrip("#") for tag in hashtags]
+        tags = " ".join([*(f"#{tag}" for tag in topics if tag and f"#{tag}".casefold() not in fixed),
+                         *FIXED_TAGS])
         description = "\n\n".join(filter(None, [description.strip(), source, tags]))
     if len(description.encode("utf-8")) > 5000 or any(char in title + description for char in "<>"):
         raise QueueError("The approved title or description exceeds YouTube metadata constraints.")

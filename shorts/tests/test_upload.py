@@ -70,7 +70,7 @@ class UploadTests(unittest.TestCase):
         }
         payload = upload_metadata(manifest)
         lines = payload["snippet"]["description"].splitlines()
-        self.assertEqual(lines[:2], ["#논문한컷 #연구쇼츠 #Shorts", manifest["youtube"]["summary"]])
+        self.assertEqual(lines[:2], ["#논문한컷 #연구쇼츠 #Shorts #AI #금융", manifest["youtube"]["summary"]])
         self.assertEqual(lines[-1], "#TabPFN #신용평가")
         self.assertIn("한계: 두 신용 데이터에 한정", lines)
         self.assertIn("원문: https://example.org/paper", lines)
@@ -94,9 +94,20 @@ class UploadTests(unittest.TestCase):
         self.assertIn(f"원문: https://example.org/paper\n\n{discussion}\n\n한계:", description)
         self.assertNotIn("기준 AUC 0.703", description)
         self.assertIn("영상 소재 출처", description)
+        manifest["youtube"]["topic_hashtags"] = ["#ai", "#금융"]
+        description = upload_metadata(manifest)["snippet"]["description"]
+        self.assertEqual(description.split().count("#AI"), 1)
+        self.assertEqual(description.split().count("#금융"), 1)
+        self.assertNotIn("#ai", description.split())
         manifest["youtube"]["summary"] += "\n별도의 고지입니다."
         with self.assertRaisesRegex(QueueError, "one sentence"):
             upload_metadata(manifest)
+
+    def test_legacy_description_adds_fixed_tags_without_duplicates(self):
+        from shorts_agent.youtube_upload import upload_metadata
+
+        metadata = upload_metadata({**STORY, "hashtags": ["#ai", "#금융", "#Shorts"]})
+        self.assertEqual(metadata["snippet"]["description"].splitlines()[-1], "#Shorts #AI #금융")
 
     def setUp(self):
         self.approval = Approval(VIDEO_ID, 2, SHA256)
