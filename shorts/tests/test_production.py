@@ -1,5 +1,6 @@
 import os
 import unittest
+import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -158,6 +159,31 @@ class ProductionTests(unittest.TestCase):
             with self.assertRaises(NarrationTimingError):
                 synthesize([{'kind': 'visual', 'hold': 44.7, 'speech': []}],
                            Path(directory) / 'voice.wav', None)
+
+    def test_creative_subsecond_shortfall_extends_the_closing_visual(self):
+        import numpy as np
+
+        class FakeVoice:
+            def get_voice_style(self, name):
+                return name
+
+            def synthesize(self, *args, **kwargs):
+                return np.full(SAMPLE_RATE, .09), None
+
+        scenes = [
+            {'kind': 'main', 'hold': 43.3, 'speech': []},
+            {'kind': 'signoff', 'hold': 0, 'speech': [{'text': '지금까지 연구였습니다.'}]},
+        ]
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / 'voice.wav'
+            timeline = synthesize(scenes, output, FakeVoice())
+            with wave.open(str(output), 'rb') as audio:
+                self.assertEqual(audio.getnframes(), 45 * SAMPLE_RATE)
+        ending = timeline['scenes'][-1]
+        self.assertEqual(timeline['duration'], 45)
+        self.assertEqual(timeline['tempo'], 1.0)
+        self.assertEqual(ending['end'], 45)
+        self.assertAlmostEqual(ending['cues'][-1]['end'], 44.3)
 
     def test_alignment_uses_recognized_offsets_and_preserves_captions(self):
         from shorts_agent.caption_alignment import align_cues

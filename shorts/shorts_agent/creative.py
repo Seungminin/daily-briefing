@@ -179,6 +179,12 @@ def synthesize(scenes, output, tts):
                 segment['utterances'] = utterances
             timings.append(segment)
 
+        # A short closing hold can cover rounding and synthesis variation without retiming speech.
+        missing = round(production.MIN_DURATION * rate) - position
+        if 0 < missing <= rate and timings[-1].get('utterances'):
+            if missing + round(scenes[-1]['hold'] * rate) <= rate:
+                pause(missing / rate)
+
     natural = position / rate
     frames = math.ceil(natural * fps)
     duration = frames / fps
