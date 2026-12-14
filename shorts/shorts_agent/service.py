@@ -20,24 +20,51 @@ RUNTIME = ROOT / 'runtime'
 KST = ZoneInfo('Asia/Seoul')
 BRIEFING_START = wall_time(8, 30)
 RESEARCH_DEADLINE = wall_time(9)
+
+
+def _env_time(name, default):
+    """HH:MM 환경변수 (연동 설정). 없거나 잘못되면 기존 운영 값."""
+    try:
+        hour, minute = (int(part) for part in os.environ[name].split(':'))
+        return wall_time(hour, minute)
+    except (KeyError, ValueError, TypeError):
+        return default
+
+
+def intake_settings():
+    """기본값 = 현재 운영 (08:30, 1편, 완료 표시 불필요, 09:00 마감). 연동 시 .env로 바꾼다."""
+    try:
+        count = max(1, min(3, int(os.environ.get('SHORTS_DAILY_COUNT', '1'))))
+    except ValueError:
+        count = 1
+    return {'start': _env_time('SHORTS_START', BRIEFING_START), 'count': count,
+            'require_done': os.environ.get('SHORTS_REQUIRE_BRIEFING_DONE', '0') == '1',
+            'deadline': _env_time('SHORTS_RESEARCH_DEADLINE', RESEARCH_DEADLINE)}
 LAST_RENDER_RETRY = wall_time(22, 30)
 LOG = logging.getLogger('shorts')
 FAILURES = {'rendering':'render_failed', 'posting':'review_uncertain',
             'dispatching':'dispatch_uncertain', 'cancelling':'cancel_failed'}
 
 
-def load_env():
-    path = ROOT / '.env'
-    if not path.is_file():
-        return
+def _read_env(path, pattern, label):
     for line in path.read_text(encoding='utf-8-sig').splitlines():
         if not line.strip() or line.lstrip().startswith('#'):
             continue
         key, separator, value = line.partition('=')
         key = key.strip()
-        if not separator or not re.fullmatch(r'SHORTS_[A-Z0-9_]+', key):
-            raise ValueError('Only SHORTS_* entries are supported in shorts/.env')
+        if not separator or not re.fullmatch(pattern, key):
+            raise ValueError(f'Unsupported entry in {label}')
         os.environ.setdefault(key, value.strip())
+
+
+def load_env():
+    path = ROOT / '.env'
+    if path.is_file():
+        _read_env(path, r'SHORTS_[A-Z0-9_]+', 'shorts/.env')
+    # Claude·Codex가 함께 쓰는 공통 설정 (Azure 키·목소리 풀·길이 등). git 밖에 두고 경로만 지정한다.
+    common = os.environ.get('SHORTS_COMMON_ENV')
+    if common and Path(common).is_file():
+        _read_env(Path(common), r'(?:SHORTS|AZURE_SPEECH|AUTOMATION)_[A-Z0-9_]+', 'the common environment file')
 
 
 def workbook_path():
@@ -119,20 +146,29 @@ def instance_lock(root):
         yield
 
 
+def write_heartbeat(root):
+    """Watchdog이 읽는 생존 신호 (60초마다). 멈춘 데몬을 찾아 재시작하는 데 쓴다."""
+    try:
+        atomic_json(root / 'heartbeat.json', {'pid': os.getpid(), 'at': time.time()})
+    except OSError as exc:
+        LOG.warning('Cannot write the Shorts heartbeat: %s', safe_error(exc))
+
+
 def scan(queue, review, workbook, current):
     from .intake import read_daily_snapshot
 
+    settings = intake_settings()
     current = current.astimezone(KST)
     day = current.date()
     key = day.isoformat()
-    if current.time() < BRIEFING_START or queue.added_day(key):
+    if current.time() < settings['start'] or queue.added_day(key):
         return False
-    items = read_daily_snapshot(workbook, day, first_only=True)
+    items = read_daily_snapshot(workbook, day, limit=settings['count'], require_done=settings['require_done'])
     if items:
         queue.add(items, day=key)
-        LOG.info('Drive %s ready, first research item selected', key)
+        LOG.info('Drive %s ready, %s research item(s) selected', key, len(items))
         return True
-    if items is None and current.time() < RESEARCH_DEADLINE:
+    if items is None and current.time() < settings['deadline']:
         return False
     if items == [] and not queue.claim_empty_day(key):
         return False
@@ -253,7 +289,8 @@ class Worker:
                     job['video_id'], job['version'], job['retry_count'] + 1, then.isoformat(), error)
 
     def _render(self, job, directory, story_path, path):
-        from .editorial import build_story
+        from .editorial import build_story_any
+        from .engines import read_engine, record_engine
         from .production import MediaError, NarrationTimingError, produce
         from .visual_qa import CaptionTimingError, VisualQAError, review_render
 
@@ -271,12 +308,23 @@ class Worker:
                 prior = directory.parent / f"v{job['version'] - 1}" / 'story.json'
                 previous = json.loads(prior.read_text(encoding='utf-8'))
             combined = '\n'.join(filter(None, [job['feedback'], feedback])) or None
-            try:
-                story = build_story(job['item'], directory / 'editorial', feedback=combined, previous=previous)
-            except Exception as exc:
-                self._retry_render(job, directory, safe_error(exc), feedback)
-                return
-            atomic_json(story_path, story)
+            # 같은 버전 재시도는 지금 엔진, 수정 요청(새 버전)은 이전 버전을 만든 엔진을 먼저 쓴다.
+            preferred = read_engine(directory) or read_engine(directory.parent / f"v{job['version'] - 1}")
+            # 같은 버전 재시도는 검수 지적, 새 버전(수정 요청)은 사용자 요청을 지적 사항으로 부분 수정한다.
+            revision = story is None and previous is not None and bool(job['feedback'])
+            story = self._repair(job, directory, story if not revision else previous,
+                                 combined if revision else feedback, preferred, revision=revision) \
+                if (story is not None or revision) else None
+            if story is None:
+                story = previous  # 부분 수정을 못 했으면 아래에서 전체 재작성
+                try:
+                    story, engine = build_story_any(job['item'], directory / 'editorial', feedback=combined,
+                                                    previous=previous, preferred=preferred)
+                except Exception as exc:
+                    self._retry_render(job, directory, safe_error(exc), feedback)
+                    return
+                atomic_json(story_path, story)
+                record_engine(directory, story=engine)
 
         # An unavailable visual reviewer can be retried using the same encoded MP4.
         if feedback != '' or not path.is_file():
@@ -309,7 +357,8 @@ class Worker:
         if 'creative' in story or (story.get('scenes') and 'direction' in story['scenes'][0]):
             timeline = json.loads((directory / 'timing.json').read_text(encoding='utf-8'))
             try:
-                report = review_render(story, directory, path, timeline)
+                report = self._review_any(review_render, VisualQAError, story, directory, path, timeline,
+                                          read_engine(directory))
             except VisualQAError as exc:
                 if digest(path) != checksum:
                     raise RuntimeError('Video changed during visual review') from exc
@@ -328,6 +377,44 @@ class Worker:
                 return
         self.queue.rendered(job, checksum)
         (directory / 'review-candidate.mp4').unlink(missing_ok=True)
+
+    def _repair(self, job, directory, story, feedback, preferred, revision=False):
+        """같은 버전 재시도(검수 불합격·자막 타이밍·렌더 오류)와 수정 요청은 지적된 부분만 고친다. 실패하면 None."""
+        from .editorial import repair_enabled, repair_story_any
+        from .engines import record_engine
+
+        if not (repair_enabled(revision) and feedback and story):
+            return None
+        attempt = job['retry_count']
+        try:
+            repaired, engine = repair_story_any(job['item'], directory / 'editorial' / f'repair-{attempt}',
+                                                story, feedback, preferred=preferred, revision=revision)
+        except Exception as exc:
+            LOG.warning('Shorts %s v%s targeted repair failed; rewriting the story: %s',
+                        job['video_id'], job['version'], safe_error(exc))
+            return None
+        atomic_json(directory / 'story.json', repaired)
+        record_engine(directory, story=engine, repairs=attempt, revision_mode='repair' if revision else None)
+        LOG.info('Shorts %s v%s %s by %s (attempt %s)', job['video_id'], job['version'],
+                 'revised in place' if revision else 'repaired', engine, attempt)
+        return repaired
+
+    @staticmethod
+    def _review_any(review_render, error_type, story, directory, path, timeline, preferred):
+        """시각 검수도 대본 엔진을 먼저 쓰고, 그 엔진이 실패하면 다른 엔진으로 넘긴다."""
+        from .engines import engine_order, record_engine
+
+        failure = None
+        for engine in engine_order(preferred):
+            try:
+                report = review_render(story, directory, path, timeline, engine)
+            except error_type as exc:
+                failure = exc
+                LOG.warning('Visual QA engine %s failed, trying the next engine: %s', engine, safe_error(exc))
+                continue
+            record_engine(directory, visual_qa=engine)
+            return report
+        raise failure
 
     def run_one(self, eligible):
         job = self.queue.claim(eligible, now=self.clock().timestamp())
@@ -417,6 +504,7 @@ def daemon():
                         review.sync_revision_cards()
                     except (OSError, ValueError) as exc:
                         LOG.warning('Drive input is not ready: %s', safe_error(exc))
+                    write_heartbeat(RUNTIME)
                     next_scan = time.monotonic() + 60
                 if not worker.run_one(('approved', 'cancel_pending')):
                     stop.wait(1)

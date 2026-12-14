@@ -120,7 +120,9 @@ def refine(timeline, narration, ffmpeg, cache, env):
                             '-ar', '16000', '-ac', '1', str(voice)], **options)
             subprocess.run([binary, '-m', str(model), '-f', str(voice), '-l', 'ko', '-ng', '-t', '4',
                             '-oj', '-of', str(transcript), '-sow', '-ml', '1'], **options)
-            words = json.loads(transcript.with_suffix('.json').read_text(encoding='utf-8'))['transcription']
+            # whisper가 한글 바이트를 토큰 경계에서 쪼개면 UTF-8이 깨져 보정 전체가 꺼진다 → 깨진 글자만 대체.
+            raw = transcript.with_suffix('.json').read_bytes().decode('utf-8', errors='replace')
+            words = json.loads(raw)['transcription']
             count = align_cues(timeline, words)
             LOG.info('Caption timing matched %d spoken boundaries', count)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:

@@ -131,13 +131,15 @@ def _records(raw, day):
     return list(records.values())
 
 
-def _snapshot(path, day, first_only=False):
+def _snapshot(path, day, first_only=False, limit=None):
     try:
         document = json.loads(path.read_text(encoding='utf-8-sig'))
         if (isinstance(document, dict) and document.get('briefing_date') == day.isoformat()
                 and isinstance(document.get('research'), list)):
             research = document['research']
-            return _records(research[:1] if first_only else research, day)
+            if first_only:
+                limit = 1
+            return _records(research[:limit] if limit else research, day)
     except (OSError, ValueError):
         pass
     return None
@@ -190,10 +192,23 @@ def _workbook(path, day):
     return None
 
 
-def read_daily_snapshot(workbook: Path, day: date, *, first_only=False) -> list[dict] | None:
+def briefing_done(workbook: Path, day: date) -> bool:
+    """브리핑 runner가 성공 끝에 쓰는 research_json/<날짜>.done.json (당일·final일 때만 인정)."""
+    try:
+        marker = json.loads((workbook.parent / 'research_json' / f'{day.isoformat()}.done.json')
+                            .read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return False
+    return isinstance(marker, dict) and marker.get('briefing_date') == day.isoformat() and marker.get('status') == 'final'
+
+
+def read_daily_snapshot(workbook: Path, day: date, *, first_only=False, limit=None,
+                        require_done=False) -> list[dict] | None:
     """Read only the dated JSON published after the Excel save."""
+    if require_done and not briefing_done(workbook, day):
+        return None
     snapshot = workbook.parent / 'research_json' / f'{day.isoformat()}.json'
-    return _snapshot(snapshot, day, first_only)
+    return _snapshot(snapshot, day, first_only, limit)
 
 
 def read_research(workbook: Path, day: date) -> list[dict] | None:

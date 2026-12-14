@@ -1,6 +1,7 @@
 """Mix the channel's music and paper-specific effects under measured narration."""
 
 import json
+import os
 import math
 import subprocess
 import wave
@@ -120,9 +121,12 @@ def mix(narration, output, events, ffmpeg, env):
         if wav.getsampwidth() != 2:
             raise ValueError('Sound design requires a 16-bit PCM narration WAV')
         voice = np.frombuffer(wav.readframes(frames), dtype='<i2').reshape(-1, channels).astype(np.float32) / 32768
+    # 연동 설정 SHORTS_BGM_LOOP=1: 내레이션이 공통 BGM(62초)보다 길면 반복한다. 이음매 샘플 손실을 1초 여유로 덮는다.
+    loop = os.environ.get('SHORTS_BGM_LOOP', '0') == '1'
     result = subprocess.run(
-        [ffmpeg, '-nostdin', '-v', 'error', '-threads', '1', '-i', str(AUDIO / sources['bgm']['file']),
-         '-t', f'{frames / rate:.9f}', '-ar', str(rate), '-ac', '2', '-f', 'f32le', '-'],
+        [ffmpeg, '-nostdin', '-v', 'error', '-threads', '1', *(['-stream_loop', '-1'] if loop else []),
+         '-i', str(AUDIO / sources['bgm']['file']),
+         '-t', f'{frames / rate + (1.0 if loop else 0.0):.9f}', '-ar', str(rate), '-ac', '2', '-f', 'f32le', '-'],
         capture_output=True, check=True, timeout=45, env=env,
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
     )

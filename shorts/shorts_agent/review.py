@@ -3,6 +3,7 @@ import json
 import logging
 import re
 from html import escape
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from slack_bolt import App
@@ -10,6 +11,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
+from .engines import read_engine
 from .github_queue import story_visibility
 
 
@@ -37,7 +39,10 @@ def source_link(url):
     return f'<{url.replace("&", "&amp;")}|논문 원문>'
 
 
-def blocks(job, story, permalink, request, visibility):
+ENGINE_LABELS = {'claude': 'Claude', 'codex': 'Codex'}
+
+
+def blocks(job, story, permalink, request, visibility, engine=None):
     key = f"{job['video_id']}:{job['version']}"
     note = job.get('review_note')
     youtube_details = []
@@ -60,7 +65,8 @@ def blocks(job, story, permalink, request, visibility):
     return [
         {'type':'header', 'text':text(story['title'][:150])},
         {'type':'section', 'text':{'type':'mrkdwn', 'text':(
-            f"{request}\n버전 {job['version']} · SHA-256 `{job['sha256'][:12]}`\n"
+            f"{request}\n버전 {job['version']} · SHA-256 `{job['sha256'][:12]}`"
+            f"{' · 제작 엔진 ' + ENGINE_LABELS[engine] if engine in ENGINE_LABELS else ''}\n"
             f"{source_link(story['source_url'])} · <{permalink}|MP4 미리보기>"
         )}},
         *([{'type':'section', 'text':text(f'자동 검수에서 확인이 필요한 부분\n{note}')}] if note else []),
@@ -211,7 +217,8 @@ class Review:
             label = '자동 검수에서 수정이 필요한 영상 미리보기'
         request = f'{self.mentions} {label}'
         message = client.chat_postMessage(channel=self.channel, text=f'{request} · {escape(title, quote=False)}',
-                                          blocks=blocks(job, story, file['permalink'], request, visibility),
+                                          blocks=blocks(job, story, file['permalink'], request, visibility,
+                                                        read_engine(Path(video).parent)),
                                           unfurl_links=False, unfurl_media=False)
         return file['id'], message['ts']
 

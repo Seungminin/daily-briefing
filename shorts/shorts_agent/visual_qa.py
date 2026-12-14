@@ -11,6 +11,7 @@ import tempfile
 from itertools import groupby
 from pathlib import Path
 
+from . import production
 from .editorial import _codex_environment, _codex_prefix, _failure, _recent_visual_plans
 
 
@@ -114,7 +115,7 @@ def _sample_creative_frames(scenes, timings, duration, fps):
                 or timing['end'] < timing['start']):
             raise VisualQAError('Invalid creative timeline boundaries')
         cursor = timing['end']
-    if not isinstance(duration, (float, int)) or not 45 <= duration <= 60 or abs(cursor - duration) > 1e-6:
+    if not isinstance(duration, (float, int)) or not production.MIN_DURATION <= duration <= production.MAX_DURATION or abs(cursor - duration) > 1e-6:
         raise VisualQAError('Invalid creative timeline duration')
 
     frames = round(duration * fps)
@@ -287,7 +288,7 @@ def _review_prompt(story, samples, contact_sheets, recent):
     )
 
 
-def _ask_reviewer(story, samples, contact_sheets, workspace):
+def _ask_reviewer(story, samples, contact_sheets, workspace, engine='codex'):
     schema = workspace / 'review.schema.json'
     fields = {'passed', 'problems'}
     contract = REVIEW_SCHEMA
@@ -303,6 +304,9 @@ def _ask_reviewer(story, samples, contact_sheets, workspace):
             raise ValueError()
     except ValueError as exc:
         raise VisualQAError('SHORTS_VISUAL_QA_TIMEOUT must be between 1 and 900 seconds') from exc
+    if engine == 'claude':
+        verdict = _ask_claude(story, samples, contact_sheets, workspace, contract, timeout)
+        return _check_verdict(story, verdict, fields)
     try:
         command = [*_codex_prefix(), '--disable', 'shell_tool', '-a', 'never', 'exec',
                    '--ignore-user-config', '-c', 'forced_login_method="chatgpt"', '-c', 'web_search="disabled"',
@@ -328,18 +332,43 @@ def _ask_reviewer(story, samples, contact_sheets, workspace):
         verdict = json.loads(output.read_text(encoding='utf-8-sig'))
     except (OSError, ValueError) as exc:
         raise VisualQAError('Codex visual QA did not produce a readable verdict') from exc
+    return _check_verdict(story, verdict, fields)
+
+
+def _ask_claude(story, samples, contact_sheets, workspace, contract, timeout):
+    """Claude가 컨택트시트를 Read 도구로 직접 열어 본다. 판정 계약은 Codex와 같다."""
+    from .engines import EngineError, run_claude
+
+    recent = _recent_visual_plans({'source_url': story['source_url']})
+    # 컨택트시트는 만든 뒤 영상 폴더의 visual-qa/로 옮겨지므로 절대 경로로 알려 주고 그 폴더 읽기를 허용한다.
+    sheets = [Path(sheet).resolve() for sheet in contact_sheets]
+    prompt = (_review_prompt(story, samples, contact_sheets, recent)
+              + '\n\nOpen every contact sheet image with the Read tool before judging, in this order:\n'
+              + '\n'.join(str(sheet) for sheet in sheets))
+    folders = tuple(dict.fromkeys([workspace, *(sheet.parent for sheet in sheets)]))
+    try:
+        verdict, meta = run_claude(prompt, contract, workspace, timeout=timeout, tools=('Read',), add_dirs=folders)
+    except EngineError as exc:
+        raise VisualQAError(f'Claude visual QA failed ({exc.kind})') from exc
+    # 이미지를 다 열어 보지 않은 판정은 재렌더 사유로 쓰지 않고 엔진 실패로 처리한다 (다음 엔진이 검수).
+    if (meta.get('tools') or {}).get('Read', 0) < len(sheets):
+        raise VisualQAError('Claude visual QA did not open every contact sheet')
+    return verdict
+
+
+def _check_verdict(story, verdict, fields):
     if (not isinstance(verdict, dict) or set(verdict) != fields
             or type(verdict['passed']) is not bool or not isinstance(verdict['problems'], list)
             or len(verdict['problems']) > MAX_PROBLEMS
             or any(not isinstance(problem, str) or not problem.strip() or len(problem) > 360
                    for problem in verdict['problems'])
             or verdict['passed'] == bool(verdict['problems'])):
-        raise VisualQAError('Codex visual QA returned an inconsistent verdict')
+        raise VisualQAError('Visual QA returned an inconsistent verdict')
     if 'creative' in story:
         assessment = verdict['assessment']
         if (not isinstance(assessment, dict) or set(assessment) != set(ASSESSMENT_FIELDS)
                 or any(not isinstance(note, str) or not note.strip() for note in assessment.values())):
-            raise VisualQAError('Codex visual QA did not assess the creative result')
+            raise VisualQAError('Visual QA did not assess the creative result')
     verdict['problems'] = [' '.join(problem.split()) for problem in verdict['problems']]
     return verdict
 
@@ -352,7 +381,7 @@ def _video_hash(video):
         raise VisualQAError('The encoded video is unavailable for visual QA') from exc
 
 
-def review_render(story: dict, directory: Path, video: Path, timeline: dict) -> dict:
+def review_render(story: dict, directory: Path, video: Path, timeline: dict, engine: str = 'codex') -> dict:
     """Write visual-qa.json and labeled contact sheets in the render directory."""
     from .production import FPS
 
@@ -364,7 +393,7 @@ def review_render(story: dict, directory: Path, video: Path, timeline: dict) -> 
         with tempfile.TemporaryDirectory(prefix='.visual-qa-', dir=directory) as temporary:
             workspace = Path(temporary)
             contact_sheets = _contact_sheets(video, directory, samples, FPS, workspace)
-            verdict = _ask_reviewer(story, samples, contact_sheets, workspace)
+            verdict = _ask_reviewer(story, samples, contact_sheets, workspace, engine)
             if _video_hash(video) != initial_hash:
                 raise VisualQAError('Encoded video changed during visual QA')
             report = {**verdict, 'video_sha256': initial_hash,

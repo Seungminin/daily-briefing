@@ -122,12 +122,12 @@ def validate_sources(creative, segment_ids, *, require_magazine=False, require_m
         raise ValueError('A stock video token refers to an unknown segment')
 
 
-def synthesize(scenes, output, tts):
+def synthesize(scenes, output, tts, *, voice=NARRATION_VOICE, speed=NARRATION_SPEED):
     import numpy as np
 
     rate = production.SAMPLE_RATE
     fps = production.FPS
-    voice = None
+    style = None
     position = 0
     timings = []
     with wave.open(str(output), 'wb') as wav:
@@ -142,14 +142,14 @@ def synthesize(scenes, output, tts):
         for scene in scenes:
             start, cues, utterances = position / rate, [], []
             if scene['speech']:
-                if voice is None:
-                    voice = tts.get_voice_style(NARRATION_VOICE)
+                if style is None:
+                    style = tts.get_voice_style(voice)
                 spoken = ' '.join(line.get('spoken') or line['text'] for line in scene['speech'])
-                audio, _ = tts.synthesize(spoken, voice, total_steps=10, speed=NARRATION_SPEED, lang='ko',
+                audio, _ = tts.synthesize(spoken, style, total_steps=10, speed=speed, lang='ko',
                                           max_chunk_length=len(spoken), silence_duration=0.0)
                 audio = np.asarray(audio, dtype=np.float32).reshape(-1)
                 if not audio.size or not np.isfinite(audio).all() or np.max(np.abs(audio)) < .001:
-                    raise production.MediaError(f"Supertonic returned invalid speech for {scene['kind']}.")
+                    raise production.MediaError(f"TTS returned invalid speech for {scene['kind']}.")
                 audio = production._compact_narration_pauses(production._trim_utterance(audio))
                 wav.writeframesraw((audio.clip(-1, 1) * 32767).astype('<i2').tobytes())
                 position += len(audio)
@@ -191,7 +191,7 @@ def synthesize(scenes, output, tts):
     if not production.MIN_DURATION <= duration <= production.MAX_DURATION:
         raise production.NarrationTimingError(
             f'The current recording and authored holds total {natural:.1f}s. '
-            f'Revise speech or holds to fit 45–60s at the fixed {NARRATION_SPEED:.2f} narration speed.'
+            f'Revise speech or holds to fit {production.MIN_DURATION}–{production.MAX_DURATION}s at the fixed {speed:.2f} narration speed.'
         )
     timings[-1]['end'] = duration
     return {'duration': duration, 'tempo': 1.0, 'scenes': timings}

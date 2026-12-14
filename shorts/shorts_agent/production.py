@@ -21,7 +21,8 @@ HEIGHT = 1920
 FPS = 24
 SAMPLE_RATE = 44100
 MIN_DURATION = 45
-MAX_DURATION = 60
+# 연동 설정: 공통 환경 파일에서 75로 올린다 (visual_qa·creative가 이 값을 함께 쓴다). 기본 = 운영 60초.
+MAX_DURATION = int(os.environ.get("SHORTS_MAX_DURATION", "60"))
 MAX_TEMPO = 1.5
 START_PAD = 0.16
 CUE_GAP = 0.14
@@ -120,8 +121,11 @@ def _compact_narration_pauses(audio):
     level = np.sqrt(np.mean(windows ** 2, axis=1))
     floor = min(10 ** (-52 / 20), .04 * np.percentile(level, 90))
     edges = np.flatnonzero(np.diff(np.r_[False, level < floor, False]))
-    cuts = [(first + 9, last - 9) for first, last in zip(edges[::2], edges[1::2])
-            if first > 0 and last < len(windows) and last - first >= 32]
+    # 기본(운영 Supertonic): 0.32초 넘는 쉼 → 0.18초. Azure 연동: SHORTS_PAUSE_MIN_WINDOWS=45, KEEP=20 (문장 끝 약 0.4초).
+    keep = int(os.environ.get("SHORTS_PAUSE_KEEP_WINDOWS", "9"))
+    minimum = int(os.environ.get("SHORTS_PAUSE_MIN_WINDOWS", "32"))
+    cuts = [(first + keep, last - keep) for first, last in zip(edges[::2], edges[1::2])
+            if first > 0 and last < len(windows) and last - first >= minimum]
     if not cuts:
         return audio
     # Taper both sides of each quiet splice without changing the voiced samples.
@@ -253,8 +257,24 @@ def _run(command: list[str], *, log: Path, timeout: int, env: dict, cwd: Path | 
             raise MediaError(f"{Path(command[0]).name} failed. See {log}.") from exc
 
 
-def _synthesize(scenes: list[dict], output: Path, *, creative=False) -> dict:
+def voice_key(story: dict) -> str:
+    """영상(논문)마다 목소리를 고정한다. 제목은 수정 요청으로 바뀔 수 있어 논문 링크로 정한다."""
+    from .intake import canonical_paper_key
+    try:
+        return canonical_paper_key(story["source_url"])
+    except (KeyError, TypeError, ValueError):
+        return story.get("title", "")
+
+
+def _synthesize(scenes: list[dict], output: Path, *, creative=False, voice_key: str = "") -> dict:
     import numpy as np
+
+    if creative and os.environ.get("SHORTS_TTS_ENGINE", "supertonic") == "azure":
+        from .azure_tts import AzureTTS, pick_voice
+        from .creative import synthesize
+
+        voice, speed = pick_voice(voice_key)
+        return synthesize(scenes, output, AzureTTS(CACHE_DIR / "azure-tts"), voice=voice, speed=speed)
     from supertonic import TTS
 
     model_dir = Path(os.environ.get("SHORTS_TTS_MODEL_DIR", str(CACHE_DIR / "supertonic3"))).resolve()
@@ -581,7 +601,7 @@ def produce(story: dict, directory: Path) -> Path:
     composition.mkdir(exist_ok=True)
     raw_audio = directory / "narration-raw.wav"
     try:
-        timeline = _synthesize(scenes, raw_audio, creative=original)
+        timeline = _synthesize(scenes, raw_audio, creative=original, voice_key=voice_key(story))
     except (ImportError, OSError, RuntimeError) as exc:
         if isinstance(exc, MediaError):
             raise
