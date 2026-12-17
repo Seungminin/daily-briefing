@@ -124,9 +124,10 @@ def engine_order():
     return list(dict.fromkeys(name for name in order if name in ENGINES)) or [DEFAULT_ENGINE]
 
 
-def editorial(raw, history, work, check=None):
+def editorial(raw, history, work, check=None, failures=None):
     """엔진 순서대로 편집 JSON을 만들고 check(=assemble·validate)까지 통과한 첫 결과를 쓴다.
-    반환: (check 결과 또는 편집 JSON, 성공한 엔진)."""
+    반환: (check 결과 또는 편집 JSON, 성공한 엔진).
+    failures 목록을 넘기면 다음 엔진으로 넘어가게 한 실패 사유가 거기에 쌓인다 (성공해도 남는다)."""
     # Chart points are rendered by code; don't spend AI context on those arrays.
     compact = dict(raw, market=[{k:v for k,v in row.items() if k != 'history'} for row in raw['market']])
     source = {'market_collection': compact, 'previously_briefed': history}
@@ -144,7 +145,7 @@ def editorial(raw, history, work, check=None):
             output.unlink()  # 검증에 실패한 캐시는 버리고 다시 만든다.
     prompt = instructions + '\n\n현재 실행 입력(JSON):\n' + json.dumps(source, ensure_ascii=False)
     schema = ROOT / 'config/editorial.schema.json'
-    failures = []
+    failures = [] if failures is None else failures
     for engine in engine_order():
         request = prompt
         for attempt in (1, 2):
@@ -264,9 +265,14 @@ def run(deliver=False, existing_only=False):
                     raw = collect_market(started)
                     record['collect'] = 'Success' if not raw.get('collection_errors') else 'Partial'
                     record['briefing'] = 'Running'
+                    engine_failures = []
                     payload, provider = editorial(raw, history, ROOT / 'outputs/ai-work' / day,
-                                                  check=lambda ed: assemble(raw, ed, started))
+                                                  check=lambda ed: assemble(raw, ed, started),
+                                                  failures=engine_failures)
                     record['provider'] = provider
+                    if engine_failures:
+                        # 대체 엔진이 성공했어도 앞 엔진이 왜 넘어갔는지 runner.jsonl에 남긴다.
+                        record['engine_failures'] = engine_failures
                     atomic_json(snapshot, payload)
                 record['collected_count'] = sum(len(payload.get(k,[])) for k in ('research','market','news','calendar'))
                 record['briefing'] = 'Success' if not payload.get('collection_errors') else 'Partial'

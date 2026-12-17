@@ -41,7 +41,8 @@ class EditorialFallbackTest(unittest.TestCase):
                 patch('subprocess.run', side_effect=fake_run):
             os.environ.pop('BRIEFING_CLAUDE_DIR_SAEWON', None)
             os.environ.pop('CLAUDE_CONFIG_DIR', None)
-            return runner.editorial(RAW, {}, self.work, check=check)
+            self.failures = []
+            return runner.editorial(RAW, {}, self.work, check=check, failures=self.failures)
 
     def test_default_order_is_the_default_account_only(self):
         with patch.dict(os.environ, {}):
@@ -90,6 +91,7 @@ class EditorialFallbackTest(unittest.TestCase):
         with patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'must-not-pass'}):
             result, provider = self.run_editorial(side)
         self.assertEqual((result, provider), (ED, 'claude-saewon'))
+        self.assertEqual(self.failures, ['claude-seungmin usage_limit: exit 1'])
         self.assertEqual(json.loads((self.work / 'editorial.json').read_text(encoding='utf-8')), ED)
         self.assertEqual((self.work / 'editorial.provider').read_text(encoding='utf-8'), 'claude-saewon')
 
@@ -104,6 +106,7 @@ class EditorialFallbackTest(unittest.TestCase):
             return 'validated'
 
         self.assertEqual(self.run_editorial(side, check=check), ('validated', 'claude-saewon'))
+        self.assertEqual(self.failures, ['claude-seungmin validation schema mismatch'])
 
     def test_validation_failure_gets_one_repair_attempt_on_same_engine(self):
         calls = []
