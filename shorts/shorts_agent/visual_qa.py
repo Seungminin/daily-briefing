@@ -12,7 +12,8 @@ from itertools import groupby
 from pathlib import Path
 
 from . import production
-from .editorial import _codex_environment, _codex_prefix, _failure, _recent_visual_plans
+from .editorial import _recent_visual_plans
+from .engines import DEFAULT_ENGINE
 
 
 REVIEW_SCHEMA = {
@@ -288,55 +289,25 @@ def _review_prompt(story, samples, contact_sheets, recent):
     )
 
 
-def _ask_reviewer(story, samples, contact_sheets, workspace, engine='codex'):
-    schema = workspace / 'review.schema.json'
+def _ask_reviewer(story, samples, contact_sheets, workspace, engine=DEFAULT_ENGINE):
     fields = {'passed', 'problems'}
     contract = REVIEW_SCHEMA
     if 'creative' in story:
         fields.add('assessment')
         contract = {**REVIEW_SCHEMA, 'required': [*REVIEW_SCHEMA['required'], 'assessment'],
                     'properties': {**REVIEW_SCHEMA['properties'], 'assessment': ASSESSMENT_SCHEMA}}
-    schema.write_text(json.dumps(contract), encoding='utf-8')
-    output = workspace / 'verdict.json'
     try:
         timeout = float(os.environ.get('SHORTS_VISUAL_QA_TIMEOUT', '300'))
         if not 1 <= timeout <= 900:
             raise ValueError()
     except ValueError as exc:
         raise VisualQAError('SHORTS_VISUAL_QA_TIMEOUT must be between 1 and 900 seconds') from exc
-    if engine == 'claude':
-        verdict = _ask_claude(story, samples, contact_sheets, workspace, contract, timeout)
-        return _check_verdict(story, verdict, fields)
-    try:
-        command = [*_codex_prefix(), '--disable', 'shell_tool', '-a', 'never', 'exec',
-                   '--ignore-user-config', '-c', 'forced_login_method="chatgpt"', '-c', 'web_search="disabled"',
-                   '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check', '--cd', str(workspace),
-                   '--color', 'never', '--output-schema', str(schema), '--output-last-message', str(output)]
-        if model := os.environ.get('SHORTS_CODEX_MODEL'):
-            command.extend(('--model', model))
-        for path in contact_sheets:
-            command.extend(('--image', str(path)))
-        command.extend(('--', '-'))
-        recent = _recent_visual_plans({'source_url': story['source_url']})
-        result = subprocess.run(command, input=_review_prompt(story, samples, contact_sheets, recent),
-                                capture_output=True, text=True, encoding='utf-8', errors='replace',
-                                cwd=workspace, env=_codex_environment(), timeout=timeout,
-                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    except subprocess.TimeoutExpired as exc:
-        raise VisualQAError('Codex visual QA timed out') from exc
-    except (OSError, RuntimeError) as exc:
-        raise VisualQAError('Could not launch Codex visual QA') from exc
-    if result.returncode:
-        raise VisualQAError(_failure(result).replace('editorial', 'visual QA'))
-    try:
-        verdict = json.loads(output.read_text(encoding='utf-8-sig'))
-    except (OSError, ValueError) as exc:
-        raise VisualQAError('Codex visual QA did not produce a readable verdict') from exc
+    verdict = _ask_claude(story, samples, contact_sheets, workspace, contract, timeout, engine)
     return _check_verdict(story, verdict, fields)
 
 
-def _ask_claude(story, samples, contact_sheets, workspace, contract, timeout):
-    """Claude가 컨택트시트를 Read 도구로 직접 열어 본다. 판정 계약은 Codex와 같다."""
+def _ask_claude(story, samples, contact_sheets, workspace, contract, timeout, engine=DEFAULT_ENGINE):
+    """Claude가 컨택트시트를 Read 도구로 직접 열어 본다."""
     from .engines import EngineError, run_claude
 
     recent = _recent_visual_plans({'source_url': story['source_url']})
@@ -347,12 +318,13 @@ def _ask_claude(story, samples, contact_sheets, workspace, contract, timeout):
               + '\n'.join(str(sheet) for sheet in sheets))
     folders = tuple(dict.fromkeys([workspace, *(sheet.parent for sheet in sheets)]))
     try:
-        verdict, meta = run_claude(prompt, contract, workspace, timeout=timeout, tools=('Read',), add_dirs=folders)
+        verdict, meta = run_claude(prompt, contract, workspace, timeout=timeout, tools=('Read',), add_dirs=folders,
+                                   engine=engine)
     except EngineError as exc:
-        raise VisualQAError(f'Claude visual QA failed ({exc.kind})') from exc
+        raise VisualQAError(f'Visual QA with {engine} failed ({exc.kind})') from exc
     # 이미지를 다 열어 보지 않은 판정은 재렌더 사유로 쓰지 않고 엔진 실패로 처리한다 (다음 엔진이 검수).
     if (meta.get('tools') or {}).get('Read', 0) < len(sheets):
-        raise VisualQAError('Claude visual QA did not open every contact sheet')
+        raise VisualQAError(f'Visual QA with {engine} did not open every contact sheet')
     return verdict
 
 
@@ -381,7 +353,7 @@ def _video_hash(video):
         raise VisualQAError('The encoded video is unavailable for visual QA') from exc
 
 
-def review_render(story: dict, directory: Path, video: Path, timeline: dict, engine: str = 'codex') -> dict:
+def review_render(story: dict, directory: Path, video: Path, timeline: dict, engine: str = DEFAULT_ENGINE) -> dict:
     """Write visual-qa.json and labeled contact sheets in the render directory."""
     from .production import FPS
 

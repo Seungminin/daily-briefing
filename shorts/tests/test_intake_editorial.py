@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from shorts_agent.editorial import RESEARCH_SCENES, SCENE_KINDS, build_story, validate_story
+from shorts_agent.engines import EngineError
 from shorts_agent.intake import paper_id, read_research
 
 
@@ -230,60 +231,42 @@ class StoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'primary paper'):
             validate_story(story)
 
-    @patch('shorts_agent.editorial._codex_prefix', return_value=['codex.exe'])
-    @patch('shorts_agent.editorial.subprocess.run')
-    def test_revision_checks_web_activity_and_passes_feedback(self, run, _prefix):
+    @patch('shorts_agent.engines.run_claude')
+    def test_revision_requires_web_search_and_passes_feedback(self, run):
         previous = story_fixture()
 
-        def complete(command, **options):
-            self.assertIn('--ignore-user-config', command)
-            self.assertIn('--search', command)
-            self.assertIn('--ephemeral', command)
-            self.assertIn('forced_login_method="chatgpt"', command)
-            self.assertIn('한국어 표현을 간결하게', options['input'])
-            self.assertIn(previous['title'], options['input'])
-            self.assertNotIn('OPENAI_API_KEY', options['env'])
-            self.assertNotIn('SHORTS_PIXABAY_API_KEY', options['env'])
-            destination = Path(command[command.index('--output-last-message') + 1])
-            schema_path = Path(command[command.index('--output-schema') + 1])
-            self.assertEqual(schema_path.parent, destination.parent)
-            schema = json.loads(schema_path.read_text(encoding='utf-8'))
+        def complete(prompt, schema, workspace, **options):
+            self.assertIn('한국어 표현을 간결하게', prompt)
+            self.assertIn(previous['title'], prompt)
+            self.assertTrue(options['require_search'])
+            self.assertEqual(options['engine'], 'claude-seungmin')
             self.assertNotIn('youtube_visibility', schema['properties'])
             self.assertIn('creative', schema['properties'])
-            destination.write_text(json.dumps(creative_story_fixture(), ensure_ascii=False), encoding='utf-8')
-            event = {'type': 'item.completed', 'item': {'type': 'web_search', 'query': SOURCE}}
-            return subprocess.CompletedProcess(command, 0, json.dumps(event), '')
+            return creative_story_fixture(), {'engine': options['engine'], 'searches': 1}
 
         run.side_effect = complete
-        with tempfile.TemporaryDirectory() as temporary, patch.dict(
-            os.environ, {'OPENAI_API_KEY': 'dummy', 'SHORTS_PIXABAY_API_KEY': 'dummy'}
-        ):
-            result = build_story(ITEM, Path(temporary), feedback='한국어 표현을 간결하게', previous=previous)
-        self.assertEqual(result, {**creative_story_fixture(), 'youtube_visibility': 'public'})
-
-    @patch('shorts_agent.editorial._codex_prefix', return_value=['codex.exe'])
-    @patch('shorts_agent.editorial.subprocess.run')
-    def test_story_without_a_completed_web_search_is_rejected(self, run, _prefix):
-        run.return_value = subprocess.CompletedProcess([], 0, '{}', '')
         with tempfile.TemporaryDirectory() as temporary:
-            with self.assertRaisesRegex(RuntimeError, 'web search'):
+            result = build_story(ITEM, Path(temporary), feedback='한국어 표현을 간결하게', previous=previous,
+                                 engine='claude-seungmin')
+            meta = json.loads((Path(temporary) / 'claude-run.json').read_text(encoding='utf-8'))
+        self.assertEqual(result, {**creative_story_fixture(), 'youtube_visibility': 'public'})
+        self.assertEqual(meta['engine'], 'claude-seungmin')
+
+    @patch('shorts_agent.engines.run_claude')
+    def test_story_without_a_completed_web_search_is_rejected(self, run):
+        run.side_effect = EngineError('claude-saewon', 'no_search', 'did not search or fetch the primary paper')
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(RuntimeError, 'did not search'):
                 build_story(ITEM, Path(temporary))
 
-    @patch('shorts_agent.editorial._codex_prefix', return_value=['codex.exe'])
-    @patch('shorts_agent.editorial.subprocess.run')
-    def test_a_different_primary_paper_is_rejected(self, run, _prefix):
-        def complete(command, **_options):
-            story = creative_story_fixture()
-            different = 'https://arxiv.org/abs/2609.01235'
-            story['source_url'] = different
-            for evidence in story['evidence']:
-                evidence['url'] = different
-            destination = Path(command[command.index('--output-last-message') + 1])
-            destination.write_text(json.dumps(story), encoding='utf-8')
-            event = {'type': 'item.completed', 'item': {'type': 'web_search', 'query': different}}
-            return subprocess.CompletedProcess(command, 0, json.dumps(event), '')
-
-        run.side_effect = complete
+    @patch('shorts_agent.engines.run_claude')
+    def test_a_different_primary_paper_is_rejected(self, run):
+        story = creative_story_fixture()
+        different = 'https://arxiv.org/abs/2609.01235'
+        story['source_url'] = different
+        for evidence in story['evidence']:
+            evidence['url'] = different
+        run.return_value = (story, {})
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaisesRegex(ValueError, 'different primary paper'):
                 build_story(ITEM, Path(temporary))

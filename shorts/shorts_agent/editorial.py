@@ -1,16 +1,15 @@
-"""Verify the primary paper and write a Korean storyboard with local Codex auth."""
+"""Verify the primary paper and write a Korean storyboard with a local Claude subscription login."""
 
 import json
 import logging
 import math
 import os
 import re
-import shutil
-import subprocess
 import tempfile
 from datetime import date
 from pathlib import Path
 
+from .engines import DEFAULT_ENGINE
 from .intake import canonical_paper_key
 
 
@@ -28,11 +27,6 @@ VISUAL_CHOICES = {
 ART_SHAPES = ('type', 'label', 'disc', 'paper', 'grid', 'arrow', 'arrow-down', 'rule', 'cube', 'stack', 'metric', 'bar', 'trace')
 EVIDENCE_NUMBER = re.compile(r'(?<![0-9.])[-+−]?(?:[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?|\.[0-9]+)')
 HANGUL = re.compile(r'[가-힣]')
-CODEX_ENV = {
-    'PATH', 'PATHEXT', 'COMSPEC', 'SYSTEMROOT', 'WINDIR', 'HOME', 'USERPROFILE', 'APPDATA',
-    'LOCALAPPDATA', 'TEMP', 'TMP', 'TMPDIR', 'CODEX_HOME', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
-    'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS', 'LANG', 'LC_ALL',
-}
 
 
 class StoryFormatError(ValueError):
@@ -453,38 +447,6 @@ def _validate_research_story(story, require_choices):
     return story
 
 
-def _codex_prefix():
-    cli = os.environ.get('SHORTS_CODEX_PATH') or shutil.which('codex.exe') or shutil.which('codex')
-    if not cli:
-        raise RuntimeError('Codex CLI is unavailable. Set SHORTS_CODEX_PATH to the installed executable.')
-    path = Path(cli).expanduser().resolve()
-    if os.name == 'nt' and path.suffix.lower() in {'.cmd', '.ps1'}:
-        entry = path.parent / 'node_modules' / '@openai' / 'codex' / 'bin' / 'codex.js'
-        node = shutil.which('node.exe')
-        if not node or not entry.is_file():
-            raise RuntimeError('Codex npm launcher is unavailable. Set SHORTS_CODEX_PATH to codex.exe.')
-        return [node, str(entry)]
-    return [str(path)]
-
-
-def _codex_environment():
-    env = {key: value for key, value in os.environ.items() if key.upper() in CODEX_ENV}
-    if not any(key.upper() == 'CODEX_HOME' for key in env):
-        env['CODEX_HOME'] = str(Path.home() / '.codex')
-    return env
-
-
-def _codex_command(workspace, output, search=True):
-    command = [*_codex_prefix(), *(['--search'] if search else []), '--disable', 'shell_tool', '-a', 'never', 'exec',
-               '--ignore-user-config', '-c', 'forced_login_method="chatgpt"',
-               '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check', '--cd', str(workspace),
-               '--color', 'never', '--json', '--output-schema', str(workspace / 'story.schema.json'),
-               '--output-last-message', str(output)]
-    if model := os.environ.get('SHORTS_CODEX_MODEL'):
-        command.extend(('--model', model))
-    return [*command, '-']
-
-
 def _recent_visual_plans(item, videos=None):
     if videos is None:
         videos = ROOT / 'runtime' / 'videos'
@@ -587,34 +549,8 @@ def _prompt(item, feedback, previous):
     ])
 
 
-def _searched(stdout):
-    for line in stdout.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict) and event.get('type') == 'item.completed':
-            item = event.get('item')
-            if isinstance(item, dict) and item.get('type') == 'web_search':
-                return True
-    return False
-
-
-def _failure(result):
-    output = (result.stderr + result.stdout).lower()
-    if re.search(r'usage.limit|quota|rate.limit|limit.*reached|insufficient.*credit', output):
-        return 'Codex usage limit reached'
-    if re.search(r'unauthorized|not logged in|token.*expired|authentication', output):
-        return 'Codex ChatGPT login is required'
-    if re.search(r'model_not_found|model_not_in_accessible_catalog|model.*not supported', output):
-        return 'Codex model is unavailable to the signed-in account'
-    if re.search(r'error sending request|failed to connect|stream disconnected|network error', output):
-        return 'Codex could not connect to ChatGPT'
-    return f'Codex editorial failed (exit {result.returncode})'
-
-
 def build_story(item: dict, directory: Path, *, feedback: str | None = None,
-                previous: dict | None = None, engine: str = 'codex') -> dict:
+                previous: dict | None = None, engine: str = DEFAULT_ENGINE) -> dict:
     """Generate a fresh storyboard or revise the prior version from reviewer feedback."""
     try:
         return _build_story(item, directory, feedback, previous, engine)
@@ -625,7 +561,7 @@ def build_story(item: dict, directory: Path, *, feedback: str | None = None,
 
 def build_story_any(item: dict, directory: Path, *, feedback: str | None = None,
                     previous: dict | None = None, preferred: str | None = None) -> tuple[dict, str]:
-    """엔진 순서대로 시도한다 (Claude 주, Codex 대체). 성공한 story와 엔진 이름을 돌려준다."""
+    """엔진(Claude 계정) 순서대로 시도한다. 성공한 story와 엔진 이름을 돌려준다."""
     from .engines import engine_order
 
     errors = []
@@ -638,50 +574,8 @@ def build_story_any(item: dict, directory: Path, *, feedback: str | None = None,
     raise RuntimeError('All editorial engines failed. ' + ' | '.join(errors))
 
 
-def _build_story(item, directory, feedback, previous, engine='codex'):
-    if engine == 'claude':
-        return _build_story_claude(item, directory, feedback, previous)
-    directory = directory.resolve()
-    directory.mkdir(parents=True, exist_ok=True)
-    timeout = float(os.environ.get('SHORTS_CODEX_TIMEOUT', '1200'))
-    with tempfile.TemporaryDirectory(prefix='.codex-editorial-', dir=directory) as scratch:
-        workspace = Path(scratch)
-        # Keep the structured-output contract with its loaded validator across deployments.
-        (workspace / 'story.schema.json').write_bytes(STORY_SCHEMA_BYTES)
-        output = workspace / 'story.json'
-        try:
-            result = subprocess.run(_codex_command(workspace, output), input=_prompt(item, feedback, previous),
-                                    capture_output=True, text=True, encoding='utf-8', errors='replace',
-                                    cwd=workspace, env=_codex_environment(), timeout=timeout)
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError('Codex editorial timed out') from exc
-        if result.returncode:
-            raise RuntimeError(_failure(result))
-        if not _searched(result.stdout):
-            raise RuntimeError('Codex did not complete a web search for the primary paper')
-        try:
-            story = json.loads(output.read_text(encoding='utf-8-sig'))
-        except (OSError, ValueError) as exc:
-            raise RuntimeError('Codex did not produce a readable storyboard') from exc
-        try:
-            if isinstance(story, dict) and 'youtube_visibility' in story:
-                raise ValueError('YouTube visibility is assigned by the application')
-            _validate_creative_story(story, require_signoff=True, require_magazine=True, require_mascot=True)
-        except ValueError as exc:
-            if isinstance(story, dict) and story.get('evidence') and story.get('scenes'):
-                raise StoryFormatError(str(exc), story) from exc
-            raise
-        expected = canonical_paper_key(item['source_url'], item.get('doi'))
-        actual = canonical_paper_key(story['source_url'])
-        namespace = expected.split(':', 1)[0]
-        if namespace in {'doi', 'arxiv'} and actual.startswith(f'{namespace}:') and actual != expected:
-            raise ValueError('The storyboard cites a different primary paper')
-        story['youtube_visibility'] = 'public'
-        return story
-
-
 def _check_story(item, story):
-    """엔진과 관계없이 같은 계약을 적용한다 (Codex 경로와 같은 검증)."""
+    """어느 계정이 쓰든 같은 계약을 적용한다."""
     try:
         if isinstance(story, dict) and 'youtube_visibility' in story:
             raise ValueError('YouTube visibility is assigned by the application')
@@ -699,15 +593,15 @@ def _check_story(item, story):
     return story
 
 
-def _build_story_claude(item, directory, feedback, previous):
+def _build_story(item, directory, feedback, previous, engine=DEFAULT_ENGINE):
     from .engines import run_claude
 
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
-    timeout = float(os.environ.get('SHORTS_CLAUDE_TIMEOUT', os.environ.get('SHORTS_CODEX_TIMEOUT', '1200')))
+    timeout = float(os.environ.get('SHORTS_CLAUDE_TIMEOUT', '1200'))
     with tempfile.TemporaryDirectory(prefix='.claude-editorial-', dir=directory) as scratch:
         story, meta = run_claude(_prompt(item, feedback, previous), json.loads(STORY_SCHEMA_BYTES), Path(scratch),
-                                 timeout=timeout, require_search=True)
+                                 timeout=timeout, require_search=True, engine=engine)
     (directory / 'claude-run.json').write_text(json.dumps(meta), encoding='utf-8')
     return _check_story(item, story)
 
@@ -836,29 +730,13 @@ def _patch_prompt(previous, findings, revision):
 
 def _ask(engine, prompt, schema, directory, label):
     """엔진 하나에 JSON 하나를 받는다 (웹 검색 없음)."""
+    from .engines import run_claude
+
     timeout = float(os.environ.get('SHORTS_REPAIR_TIMEOUT', '600'))
-    if engine == 'claude':
-        from .engines import run_claude
-        with tempfile.TemporaryDirectory(prefix=f'.claude-{label}-', dir=directory) as scratch:
-            output, meta = run_claude(prompt, schema, Path(scratch), timeout=timeout, tools=())
-        (directory / f'claude-{label}.json').write_text(json.dumps(meta), encoding='utf-8')
-        return output
-    with tempfile.TemporaryDirectory(prefix=f'.codex-{label}-', dir=directory) as scratch:
-        workspace = Path(scratch)
-        (workspace / 'story.schema.json').write_text(json.dumps(schema), encoding='utf-8')
-        output = workspace / 'out.json'
-        try:
-            result = subprocess.run(_codex_command(workspace, output, search=False), input=prompt,
-                                    capture_output=True, text=True, encoding='utf-8', errors='replace',
-                                    cwd=workspace, env=_codex_environment(), timeout=timeout)
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(f'Codex {label} timed out') from exc
-        if result.returncode:
-            raise RuntimeError(_failure(result))
-        try:
-            return json.loads(output.read_text(encoding='utf-8-sig'))
-        except (OSError, ValueError) as exc:
-            raise RuntimeError(f'Codex did not produce a readable {label} result') from exc
+    with tempfile.TemporaryDirectory(prefix=f'.claude-{label}-', dir=directory) as scratch:
+        output, meta = run_claude(prompt, schema, Path(scratch), timeout=timeout, tools=(), engine=engine)
+    (directory / f'claude-{label}.json').write_text(json.dumps(meta), encoding='utf-8')
+    return output
 
 
 def _patch_once(directory, previous, findings, engine, revision):
@@ -872,7 +750,7 @@ def _patch_once(directory, previous, findings, engine, revision):
     return _restore_fixed(previous, apply_patch(previous, edits), revision)
 
 
-def repair_story(item, directory, previous, findings, engine='codex', revision=False):
+def repair_story(item, directory, previous, findings, engine=DEFAULT_ENGINE, revision=False):
     """지적 사항만 고친 story를 돌려준다. 먼저 찾기→바꾸기 패치, 안 되면 전체 JSON 수정, 형식 오류는 한 번 더."""
     try:
         return _check_story(item, _patch_once(directory, previous, findings, engine, revision))

@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $ProjectRoot
 if (-not (Get-Command py -ErrorAction SilentlyContinue)) { throw 'Install Python 3.11+ with Python Launcher (py).' }
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) { throw 'Install Node.js LTS and restart PowerShell.' }
-if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { throw 'Codex CLI must be installed for this Windows account.' }
+if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { throw 'Claude Code CLI must be installed for this Windows account.' }
 & py -3 -m venv .venv
 if ($LASTEXITCODE) { throw 'venv creation failed' }
 $Python = Join-Path $ProjectRoot '.venv\Scripts\python.exe'
@@ -23,8 +23,6 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env; Write-Host 'Created bl
 $Account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 & icacls.exe (Join-Path $ProjectRoot '.env') /inheritance:r /grant:r "${Account}:(F)" 'SYSTEM:(F)' | Out-Null
 if ($LASTEXITCODE) { throw '.env ACL update failed' }
-& $Python scripts/install_skills.py
-if ($LASTEXITCODE) { throw 'Skill installation failed' }
 & $Python -m unittest discover -s tests -v
 if ($LASTEXITCODE) { throw 'Tests failed' }
-Write-Host 'Setup done. Next: codex login --device-auth; python -m briefing.doctor; restore runtime; manual pipeline test. No schedule created.'
+Write-Host 'Setup done. Next: log in each Claude account (see README); python -m briefing.doctor; restore runtime; manual pipeline test. No schedule created.'

@@ -109,7 +109,7 @@ def collect_market(as_of=None):
                 rows.append(future.result())
             except Exception as exc:
                 errors.append({"indicator": name, "error": type(exc).__name__ + ": " + str(exc)[:160]})
-    # Korea base rate is verified from BOK by Codex rather than guessed from a
+    # Korea base rate is verified from BOK by the editorial AI rather than guessed from a
     # different interest-rate series. It can be supplied as a verified override.
     errors.append({"indicator": "Korea Base Rate", "error": "Requires current BOK decision/history verification"})
     rows.sort(key=lambda row: INDICATORS.index(row["indicator"]))

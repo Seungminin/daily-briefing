@@ -1,4 +1,4 @@
-"""One deterministic pipeline invocation; only editorial work invokes Codex."""
+"""One deterministic pipeline invocation; only editorial work invokes the Claude CLI."""
 import argparse
 import json
 import os
@@ -26,57 +26,42 @@ def log(record):
         stream.write(redact(json.dumps(record, ensure_ascii=False, default=str)) + '\n')
 
 
-def codex_environment():
-    # Do not give the AI Slack credentials or an API key. Codex auth is resolved
-    # from its own local account store, not copied into our project/env bundle.
+# 편집 엔진 = Claude CLI 계정. 계정마다 로그인 폴더(CLAUDE_CONFIG_DIR)가 다르다.
+# claude-saewon은 기본 폴더(~/.claude), claude-seungmin은 ~/.claude-seungmin (BRIEFING_CLAUDE_DIR_<계정>으로 변경).
+ENGINES = ('claude-seungmin', 'claude-saewon')
+DEFAULT_ENGINE = 'claude-saewon'
+LEGACY_ENGINES = {'claude': 'claude-saewon'}  # 계정 분리 전 설정·기록
+
+
+def ai_environment():
+    # Do not give the AI Slack credentials or an API key: only what a CLI needs to start.
     allowed = {'PATH','HOME','USERPROFILE','APPDATA','LOCALAPPDATA','SYSTEMROOT','WINDIR',
-               'TEMP','TMP','TMPDIR','COMSPEC','PATHEXT','CODEX_HOME','LANG','LC_ALL',
-               'HTTP_PROXY','HTTPS_PROXY','NO_PROXY','SSL_CERT_FILE','NODE_EXTRA_CA_CERTS'}
+               'TEMP','TMP','TMPDIR','COMSPEC','PATHEXT','LANG','LC_ALL',
+               'HTTP_PROXY','HTTPS_PROXY','NO_PROXY','SSL_CERT_FILE','NODE_EXTRA_CA_CERTS',
+               'USERNAME','HOMEDRIVE','HOMEPATH','PROGRAMDATA'}
     env = {k:v for k,v in os.environ.items() if k.upper() in allowed}
     env['PYTHONIOENCODING'] = 'utf-8'
     return env
 
 
-def codex_error(text):
-    text = text.lower()
-    if re.search(r'usage.limit|quota|limit.*reached|rate.limit|insufficient.*credit', text):
-        return 'usage_limit'
-    if re.search(r'model_not_found|model_not_in_accessible_catalog|model.*not supported', text):
-        return 'model_access'
-    if re.search(r'unauthorized|not logged in|token.*expired|authentication', text):
-        return 'authentication'
-    return 'codex_exec_failed'
+def claude_account_dir(engine):
+    """계정의 로그인 폴더. None이면 Claude CLI 기본 폴더(~/.claude)."""
+    label = engine.split('-', 1)[1]
+    configured = os.environ.get('BRIEFING_CLAUDE_DIR_' + label.upper())
+    if configured:
+        return Path(configured).expanduser()
+    return None if engine == DEFAULT_ENGINE else Path.home() / ('.claude-' + label)
 
 
-def codex_command(folder, output, schema):
-    cli = os.environ.get('BRIEFING_CODEX_PATH') or shutil.which('codex')
-    if not cli:
-        raise RuntimeError('Codex CLI not found on PATH')
-    # npm's Windows shim is a .cmd; invoke the JS entry via node without cmd.exe
-    # quoting or shell=True. Paths with spaces remain single argv elements.
-    prefix = [cli]
-    if os.name == 'nt' and Path(cli).suffix.lower() in ('.cmd', '.ps1'):
-        entry = Path(cli).parent / 'node_modules/@openai/codex/bin/codex.js'
-        node = shutil.which('node')
-        if not entry.exists() or not node:
-            raise RuntimeError('Set BRIEFING_CODEX_PATH to codex.exe or install npm @openai/codex with Node on PATH')
-        prefix = [node, str(entry)]
-    args = prefix + ['--search', '--disable', 'shell_tool', '-a', 'never', 'exec', '--ignore-user-config',
-        '-c', 'forced_login_method="chatgpt"', '--sandbox', 'read-only', '--ephemeral',
-        '--skip-git-repo-check', '--cd', str(folder), '--color', 'never',
-        '--output-schema', str(schema), '--output-last-message', str(output), '-']
-    from .common import config
-    model = os.environ.get('BRIEFING_CODEX_MODEL') or config().get('codex_model', 'gpt-6.2-sol')
-    args[len(prefix):len(prefix)] = ['-m', model]
-    return args
-
-
-def claude_environment():
-    # Claude는 구독 로그인(사용자 프로필의 자격 증명)만 쓴다. API 키·Slack 토큰은 넘기지 않는다.
-    env = codex_environment()
-    for key in ('CLAUDE_CONFIG_DIR', 'USERNAME', 'HOMEDRIVE', 'HOMEPATH', 'PROGRAMDATA'):
-        if os.environ.get(key):
-            env[key] = os.environ[key]
+def claude_environment(engine=DEFAULT_ENGINE):
+    # Claude는 구독 로그인(계정 폴더의 자격 증명)만 쓴다. API 키·Slack 토큰은 넘기지 않는다.
+    env = ai_environment()
+    folder = claude_account_dir(engine)
+    if folder is not None:
+        # 폴더가 없으면 CLI가 빈 폴더를 만들고 로그인 오류를 내므로 미리 구분해 알린다.
+        if not folder.is_dir():
+            raise RuntimeError(f'authentication: {engine} is not logged in ({folder} missing)')
+        env['CLAUDE_CONFIG_DIR'] = str(folder)
     return env
 
 
@@ -102,7 +87,7 @@ def claude_error(text, status=None):
     return 'claude_exec_failed'
 
 
-# validate.py가 실제로 검사하는 형식. Codex는 기존 프롬프트로 지켜 왔고, Claude에는 명시해 준다.
+# validate.py가 실제로 검사하는 형식. 프롬프트 끝에 명시해 준다.
 EDITORIAL_FORMATS = (
     '형식 규칙 (검증기가 그대로 검사한다): '
     'research[].published_date = YYYY-MM-DD. '
@@ -112,11 +97,11 @@ EDITORIAL_FORMATS = (
     '날짜·시각 필드에는 값만 넣고 괄호 설명·메모를 붙이지 않는다.')
 
 
-def claude_editorial(prompt, work, output, schema):
+def claude_editorial(engine, prompt, work, output, schema):
     prompt = prompt + '\n\n' + EDITORIAL_FORMATS
     try:
         result = subprocess.run(claude_command(schema), input=prompt, text=True, encoding='utf-8', errors='replace',
-                                capture_output=True, env=claude_environment(), cwd=work, timeout=2100)
+                                capture_output=True, env=claude_environment(engine), cwd=work, timeout=2100)
     except subprocess.TimeoutExpired:
         raise RuntimeError('timeout: claude exceeded 2100s') from None
     try:
@@ -133,9 +118,10 @@ def claude_editorial(prompt, work, output, schema):
 
 
 def engine_order():
-    """기본 = 운영 (codex만). 연동 시 BRIEFING_ENGINE_ORDER=codex,claude."""
-    order = [name.strip() for name in os.environ.get('BRIEFING_ENGINE_ORDER', 'codex').split(',')]
-    return [name for name in order if name in ('codex', 'claude')] or ['codex']
+    """BRIEFING_ENGINE_ORDER=claude-seungmin,claude-saewon 처럼 계정 순서를 정한다. 기본은 기본 계정 하나."""
+    names = [name.strip() for name in os.environ.get('BRIEFING_ENGINE_ORDER', DEFAULT_ENGINE).split(',')]
+    order = [LEGACY_ENGINES.get(name, name) for name in names]
+    return list(dict.fromkeys(name for name in order if name in ENGINES)) or [DEFAULT_ENGINE]
 
 
 def editorial(raw, history, work, check=None):
@@ -151,7 +137,7 @@ def editorial(raw, history, work, check=None):
     provider_file = work / 'editorial.provider'
     check = check or (lambda ed: ed)
     if output.exists():
-        provider = provider_file.read_text(encoding='utf-8').strip() if provider_file.exists() else 'codex'
+        provider = provider_file.read_text(encoding='utf-8').strip() if provider_file.exists() else 'unknown'
         try:
             return check(json.loads(output.read_text(encoding='utf-8'))), provider
         except ValueError:
@@ -163,7 +149,7 @@ def editorial(raw, history, work, check=None):
         request = prompt
         for attempt in (1, 2):
             try:
-                ed = (codex_editorial if engine == 'codex' else claude_editorial)(request, work, output, schema)
+                ed = claude_editorial(engine, request, work, output, schema)
                 result = check(ed)
             except (ValueError, TypeError, KeyError) as exc:
                 # 형식 검증 실패: 같은 엔진에 오류를 알려 한 번만 고치게 한다 (수집·검색 결과는 같은 날 자료).
@@ -183,23 +169,6 @@ def editorial(raw, history, work, check=None):
             provider_file.write_text(engine, encoding='utf-8')
             return result, engine
     raise RuntimeError(' | '.join(failures))
-
-
-def codex_editorial(prompt, work, output, schema):
-    try:
-        result = subprocess.run(codex_command(work, output, schema),
-                            input=prompt, text=True, encoding='utf-8', errors='replace',
-                            capture_output=True, env=codex_environment(), timeout=2100)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError('timeout: codex exceeded 2100s') from None
-    if result.returncode:
-        reason = codex_error(result.stderr + result.stdout)
-        # Keep no raw AI transcript/credentials in operational logs.
-        if output.exists(): output.unlink()
-        raise RuntimeError(reason + ': exit ' + str(result.returncode))
-    if not output.exists():
-        raise RuntimeError('codex_exec_missing_editorial_output')
-    return json.loads(output.read_text(encoding='utf-8'))
 
 
 def history_data():
@@ -248,7 +217,7 @@ def mark_done(record, day):
     snapshot_provider = record.get('provider')
     if snapshot_provider is None:
         provider_file = ROOT / 'outputs/ai-work' / day / 'editorial.provider'
-        snapshot_provider = provider_file.read_text(encoding='utf-8').strip() if provider_file.exists() else 'codex'
+        snapshot_provider = provider_file.read_text(encoding='utf-8').strip() if provider_file.exists() else 'unknown'
     try:
         atomic_json(workbook_path().parent / 'research_json' / f'{day}.done.json',
                     {'briefing_date': day, 'status': 'final', 'provider': snapshot_provider,

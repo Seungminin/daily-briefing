@@ -61,7 +61,7 @@ def load_env():
     path = ROOT / '.env'
     if path.is_file():
         _read_env(path, r'SHORTS_[A-Z0-9_]+', 'shorts/.env')
-    # Claude·Codex가 함께 쓰는 공통 설정 (Azure 키·목소리 풀·길이 등). git 밖에 두고 경로만 지정한다.
+    # 브리핑·쇼츠가 함께 쓰는 공통 설정 (Azure 키·목소리 풀·길이 등). git 밖에 두고 경로만 지정한다.
     common = os.environ.get('SHORTS_COMMON_ENV')
     if common and Path(common).is_file():
         _read_env(Path(common), r'(?:SHORTS|AZURE_SPEECH|AUTOMATION)_[A-Z0-9_]+', 'the common environment file')

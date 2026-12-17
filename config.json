@@ -14,6 +14,5 @@
   },
   "workbook": "outputs/daily_briefing.xlsx",
   "slack_team_id": "",
-  "slack_transport": "bot",
-  "codex_model": "gpt-6.2-sol"
+  "slack_transport": "bot"
 }

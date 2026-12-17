@@ -1,4 +1,4 @@
-"""공통 Azure 음성(TTS). Claude·Codex 어느 엔진이 대본을 쓰든 같은 목소리·속도로 합성한다.
+"""공통 Azure 음성(TTS). 어느 계정이 대본을 쓰든 같은 목소리·속도로 합성한다.
 
 설정은 공통 환경 파일(SHORTS_COMMON_ENV)에서 읽는다. 키는 출력하지 않는다.
 - AZURE_SPEECH_KEY, AZURE_SPEECH_REGION

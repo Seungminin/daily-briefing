@@ -19,7 +19,7 @@ if ($InteractiveSession) {
     # Password stored by Windows Task Scheduler, never in a file, log or argv.
     # Use this same account's ChatGPT login and offline-available Drive workbook.
     $Credential = Get-Credential -UserName $Account -Message 'Windows task account password (not your ChatGPT/Slack password)'
-    if ($Credential.UserName -ne $Account) { throw 'Use the current account; Codex login and workbook belong to it.' }
+    if ($Credential.UserName -ne $Account) { throw 'Use the current account; Claude logins and workbook belong to it.' }
     $Password = $Credential.GetNetworkCredential().Password
     try {
         Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -User $Account -Password $Password -RunLevel Limited -Force | Out-Null

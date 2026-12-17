@@ -39,7 +39,7 @@ def source_link(url):
     return f'<{url.replace("&", "&amp;")}|논문 원문>'
 
 
-ENGINE_LABELS = {'claude': 'Claude', 'codex': 'Codex'}
+ENGINE_LABELS = {'claude-saewon': 'Claude (saewon)', 'claude-seungmin': 'Claude (seungmin)', 'claude': 'Claude'}
 
 
 def blocks(job, story, permalink, request, visibility, engine=None):

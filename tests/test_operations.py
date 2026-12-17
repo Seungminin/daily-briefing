@@ -82,8 +82,8 @@ class OperationsTests(unittest.TestCase):
             self.assertEqual(notify.claim('2026-12-03','research')['status'],'uncertain')
 
     def test_ai_never_receives_tokens_and_cannot_rewrite_market(self):
-        with patch.dict(os.environ,{'SLACK_BOT_TOKEN':'hidden','OPENAI_API_KEY':'hidden','PATH':'path','CODEX_HOME':'home'}):
-            env=runner.codex_environment();self.assertNotIn('SLACK_BOT_TOKEN',env);self.assertNotIn('OPENAI_API_KEY',env)
+        with patch.dict(os.environ,{'SLACK_BOT_TOKEN':'hidden','ANTHROPIC_API_KEY':'hidden','PATH':'path'}):
+            env=runner.claude_environment();self.assertNotIn('SLACK_BOT_TOKEN',env);self.assertNotIn('ANTHROPIC_API_KEY',env)
         raw={'briefing_date':fixture()['briefing_date'],'as_of':fixture()['as_of'],'market':fixture()['market'],'collection_errors':[]}
         ed={k:fixture()[k] for k in ('research','news','calendar')};ed['market']=[{'value':999}]
         self.assertEqual(runner.assemble(raw,ed,raw['as_of'])['market'],raw['market'])
@@ -134,10 +134,11 @@ class MigrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'differs'):runtime_bundle.restore(bundle)
                 self.assertEqual((dest/'daily.xlsx').read_bytes(),b'Do not overwrite')
 
-    def test_usage_and_model_failures_are_distinct(self):
-        self.assertEqual(runner.codex_error('Usage limit reached'),'usage_limit')
-        self.assertEqual(runner.codex_error('model_not_in_accessible_catalog'),'model_access')
-        self.assertEqual(runner.codex_error('not logged in'),'authentication')
+    def test_usage_and_login_failures_are_distinct(self):
+        self.assertEqual(runner.claude_error('Usage limit reached'),'usage_limit')
+        self.assertEqual(runner.claude_error('x',401),'authentication')
+        self.assertEqual(runner.claude_error('Please log in'),'authentication')
+        self.assertEqual(runner.claude_error('boom'),'claude_exec_failed')
 
     def test_frozen_snapshot_pipeline_then_duplicate_skip(self):
         from briefing import excel,infographic

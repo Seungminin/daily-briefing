@@ -4,7 +4,7 @@
 
 ## 1. 저장소와 실행 계정
 
-항상 켜진 서버에서 운영할 Windows 계정으로 로그인한다. Git, Python3.11+, Node.js LTS, Codex CLI가 필요하다. 해당 계정으로 ChatGPT 로그인한다. 관리자/SYSTEM 계정의 다른 Codex 인증정보를 대신 사용하지 않는다.
+항상 켜진 서버에서 운영할 Windows 계정으로 로그인한다. Git, Python3.11+, Node.js LTS, Claude Code CLI가 필요하다. 해당 Windows 계정에서 Claude 계정 둘에 로그인한다(claude-saewon = 기본 폴더 `~\.claude`, claude-seungmin = `~\.claude-seungmin`). 관리자/SYSTEM 계정의 다른 인증정보를 대신 사용하지 않는다.
 
 ```powershell
 # 새 설치
@@ -15,8 +15,8 @@ Set-Location C:\ai-daily-briefing
 # git status --short
 # git pull --ff-only
 .\scripts\windows\Setup.ps1
-codex login --device-auth
-codex login status
+claude auth login                                    # claude-saewon
+$env:CLAUDE_CONFIG_DIR="$env:USERPROFILE\.claude-seungmin"; claude auth login; claude auth status; Remove-Item Env:CLAUDE_CONFIG_DIR   # claude-seungmin
 ```
 
 로컬 스크립트 실행 정책이 막히면 조직 정책을 확인하고 허용된 범위에서 CurrentUser RemoteSigned를 설정한다. 보안 정책을 전역 해제하지 않는다. 설치 스크립트는 venv/deps, npm ci, Chromium, bundled Pretendard 확인, .env ACL 및 스킬 설치·테스트까지만 실행하며 예약은 만들지 않는다.
@@ -37,7 +37,7 @@ SLACK_NEWS_ID=<daily-news 실제 ID>
 SLACK_PAPER_ID=<daily-paper 실제 ID>
 SLACK_TEAM_ID=<선택: 실제 워크스페이스 ID>
 BRIEFING_WORKBOOK_PATH=C:/Users/YOU/My Drive/daily-briefing/daily_briefing.xlsx
-BRIEFING_CODEX_MODEL=<서버 계정에서 실제 exec 테스트에 성공한 모델>
+BRIEFING_ENGINE_ORDER=claude-seungmin,claude-saewon
 ```
 
 Mac .env를 통째로 복사했다면 Mac 전용 BRIEFING_CHROME_PATH/BRIEFING_NODE_PATH는 비워서 Windows 기본 Chromium/PATH를 사용한다.
@@ -54,7 +54,7 @@ Mac에서 최신 상태를 아래 명령으로 묶는다. 서버 검증이 며�
 python scripts/runtime_bundle.py export outputs/migration/runtime-FINAL.zip
 ```
 
-zip에는 누적 data, SQLite 원장, outbox, 운영 로그, PNG 및 기존 Excel이 들어간다. .env·Codex 인증·Git·venv는 들어가지 않는다. 다른 기기에 공개 업로드하지 말고 안전한 저장매체 등으로 옮긴다. 서버에서:
+zip에는 누적 data, SQLite 원장, outbox, 운영 로그, PNG 및 기존 Excel이 들어간다. .env·Claude 인증·Git·venv는 들어가지 않는다. 다른 기기에 공개 업로드하지 말고 안전한 저장매체 등으로 옮긴다. 서버에서:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/runtime_bundle.py restore C:\secure-transfer\runtime-FINAL.zip
@@ -67,7 +67,7 @@ zip에는 누적 data, SQLite 원장, outbox, 운영 로그, PNG 및 기존 Exce
 ## 4. CLI와 파이프라인 실측
 
 ```powershell
-.\.venv\Scripts\python.exe scripts/codex_smoke.py
+.\.venv\Scripts\python.exe scripts/claude_smoke.py
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 .\scripts\windows\Run-Daily.ps1 -NoDelivery
 # 첫 실행이 성공하고 결과의 기준일/관측시점/출처를 확인한 뒤:
@@ -77,11 +77,11 @@ zip에는 누적 data, SQLite 원장, outbox, 운영 로그, PNG 및 기존 Exce
 
 NoDelivery는 실제 조사·Excel 누적·PNG 렌더까지 수행하고 Slack을 보내지 않는다. 그 뒤 일반 실행은 frozen JSON으로 재개하여 이미 저장한 자료를 추가하지 않고 봇 전송을 진행한다. 오늘 원장이 모두 sent면 둘 다 즉시 건너뛴다. 이 경우 다음 신규 날짜에 실제 전체 조사를 검증한다. 성공을 만들기 위해 sent를 ready로 바꾸지 않는다. 명시적인 전송 테스트가 필요하면 `python -m briefing bot-test --id SERVER-UNIQUE-KEY`를 한 번 사용한다.
 
-Mac의 CLI 0.135.0은 ChatGPT 로그인은 확인됐으나 실제 exec가 model_access 오류를 반환했다. 캐시 목록에 있는 모델도 해당 클라이언트 호출에서 거절됐다. 서버에서 `codex update`(지원 버전에서) 또는 공식 설치 방법으로 CLI를 갱신하고 `codex`의 `/model`에서 선택한 뒤 위 smoke가 성공하는지 확인해야 한다. 성공 전 예약을 활성화하지 않는다. API 키로 우회하지 않는다. 실패 분류는 state/codex-smoke.json과 logs/runner.jsonl에 기록된다.
+로그인 상태만으로는 실제 호출 성공이 보장되지 않는다. 위 smoke가 두 계정 모두 성공하는지 확인하고, 성공 전 예약을 활성화하지 않는다. API 키로 우회하지 않는다. 실패 분류는 state/claude-smoke.json과 logs/runner.jsonl에 기록된다.
 
 ## 5. 매일 08:30 작업 하나 등록
 
-현재 확인한 CLI에는 독립적인 반복 스케줄 명령이 없다. `codex exec`는 한 번 실행 후 종료하므로 OS 작업 스케줄러가 재호출한다. 서버의 시간대를 한국으로 설정한다(아래 명령은 관리자 PowerShell에서 한 번).
+현재 확인한 CLI에는 독립적인 반복 스케줄 명령이 없다. `claude -p`는 한 번 실행 후 종료하므로 OS 작업 스케줄러가 재호출한다. 서버의 시간대를 한국으로 설정한다(아래 명령은 관리자 PowerShell에서 한 번).
 
 ```powershell
 Set-TimeZone -Id 'Korea Standard Time'
@@ -94,7 +94,7 @@ Set-TimeZone -Id 'Korea Standard Time'
 Get-ScheduledTask -TaskName AI-Daily-Briefing
 ```
 
-기본은 Windows 계정 암호를 안전한 Credential 창에서 한 번 받아 Windows 작업 스케줄러에 저장하므로 로그오프 상태에서도 실행한다. 암호 없는 계정/조직 정책에서 허용하지 않으면 `-InteractiveSession`을 사용하되 Windows 로그인 세션을 유지해야 한다(화면 잠금은 가능). Drive 미러링 경로와 Codex 인증은 해당 실행 계정에서 접근돼야 한다. 기본 등록은 **비활성 상태**이며 기존 동일 이름을 갱신하므로 중복 작업을 만들지 않는다. 실행 중복 IgnoreNew + 커널 잠금, 놓친 실행 재개, 절전 해제 요청, 2시간 제한을 적용한다. 하드웨어 절전 해제 지원·인터넷·전원은 서버에서 확인한다.
+기본은 Windows 계정 암호를 안전한 Credential 창에서 한 번 받아 Windows 작업 스케줄러에 저장하므로 로그오프 상태에서도 실행한다. 암호 없는 계정/조직 정책에서 허용하지 않으면 `-InteractiveSession`을 사용하되 Windows 로그인 세션을 유지해야 한다(화면 잠금은 가능). Drive 미러링 경로와 Claude 인증은 해당 실행 계정에서 접근돼야 한다. 기본 등록은 **비활성 상태**이며 기존 동일 이름을 갱신하므로 중복 작업을 만들지 않는다. 실행 중복 IgnoreNew + 커널 잠금, 놓친 실행 재개, 절전 해제 요청, 2시간 제한을 적용한다. 하드웨어 절전 해제 지원·인터넷·전원은 서버에서 확인한다.
 
 ## 6. 전환과 인수 기준
 
@@ -118,9 +118,6 @@ LastTaskResult=0과 단계별 실제 결과를 함께 확인한다. 스케줄러
 
 ## 공식 근거
 
-- [Codex 비대화형 실행](https://learn.chatgpt.com/docs/non-interactive-mode)
-- [ChatGPT 로그인과 API 인증 구분](https://learn.chatgpt.com/docs/auth)
-- [지원 모델과 클라이언트별 제한](https://learn.chatgpt.com/docs/models)
 - [Google Drive 미러링과 스트리밍](https://support.google.com/drive/answer/13401938?hl=en)
 - [Google Drive 오프라인 접근 조건](https://support.google.com/drive/answer/16631477?hl=en-en)
 - [Windows 작업 등록](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/register-scheduledtask)

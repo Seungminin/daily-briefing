@@ -1,6 +1,6 @@
 # AI Daily Briefing
 
-한국 시간 매일 08:30에 연구 동향과 금융시장 브리핑을 생성한다. Windows 작업 스케줄러가 Python runner를 실행하고, runner가 조사·해석에만 ChatGPT 로그인 기반 `codex exec`를 사용한다. 시세 수집, 검증, Excel 누적 저장, 1920×1080 PNG 생성과 Slack Bot API 전송은 코드가 처리한다. Slack·Excel·Figma·Codex 데스크톱 앱은 필요하지 않다.
+한국 시간 매일 08:30에 연구 동향과 금융시장 브리핑을 생성한다. Windows 작업 스케줄러가 Python runner를 실행하고, runner가 조사·해석에만 구독 로그인 기반 Claude CLI(`claude -p`)를 사용한다. 시세 수집, 검증, Excel 누적 저장, 1920×1080 PNG 생성과 Slack Bot API 전송은 코드가 처리한다. Slack·Excel·Figma 데스크톱 앱은 필요하지 않다.
 
 현재 이전 단계에서는 기존 Mac 예약을 유지한다. Windows 실제 실행과 중복 방지 검증 후 Mac 예약을 정지하고 Windows 작업 하나를 활성화한다. **두 컴퓨터를 동시에 운영하지 않는다.** 서버 설치·전환 절차는 [Windows 가이드](docs/WINDOWS_DEPLOYMENT.md), 검증 상태는 [이전 테스트 보고서](docs/MIGRATION_TEST_REPORT.md)를 따른다.
 
@@ -8,7 +8,7 @@
 
 | 모듈 | 역할 |
 |---|---|
-| `briefing/runner.py` | 실행 잠금, 단계별 로그, Codex 조사 호출, 중단 지점 재개 |
+| `briefing/runner.py` | 실행 잠금, 단계별 로그, Claude 조사 호출(계정 간 대체), 중단 지점 재개 |
 | `briefing/collect.py` | Yahoo Finance/FRED 시세·관측일·실제 history 수집 |
 | `automation_prompt.txt`, `config/editorial.schema.json` | 조사 기준과 AI의 JSON 출력 스키마 |
 | `briefing/validate.py` | 필수값·URL·날짜·숫자·중복 검증 |
@@ -18,11 +18,11 @@
 | `briefing/notify.py`, `bot.py` | 영속 outbox와 봇 메시지·이미지 전송 |
 | `scripts/runtime_bundle.py` | 운영 데이터 체크섬 백업·이전 (인증정보 제외) |
 
-Plugin 연결은 서버 실행의 전제 조건이 아니다. 연구·시장은 네이티브 웹 검색을 쓰고 Slack은 Bot API를 사용한다. Figma는 디자인 변경 시에만 필요하다. `skills/`의 5개 스킬은 저장소 내에 유지하며 Windows 설치 시 사용자 Codex skills 폴더에 복사한다.
+Plugin 연결은 서버 실행의 전제 조건이 아니다. 연구·시장은 네이티브 웹 검색을 쓰고 Slack은 Bot API를 사용한다. Figma는 디자인 변경 시에만 필요하다. `skills/`의 5개 스킬은 저장소 내에 참고용으로 유지한다.
 
 ## 설치와 설정
 
-Python 3.11+, Node.js LTS, Git, Codex CLI가 필요하다. Windows는 `scripts/windows/Setup.ps1`을 실행한다. macOS 수동 설치 예:
+Python 3.11+, Node.js LTS, Git, Claude Code CLI가 필요하다. Windows는 `scripts/windows/Setup.ps1`을 실행한다. macOS 수동 설치 예:
 
 ```sh
 python3 -m venv .venv
@@ -37,20 +37,20 @@ chmod 600 .env
 
 `BRIEFING_WORKBOOK_PATH`는 **기존** Google Drive 동기화 Excel의 OS별 절대경로다. 예: `G:/My Drive/daily-briefing/daily_briefing.xlsx`. 서비스/로그오프 운영에서는 실제 디스크의 **미러링된 경로**를 권장한다. 스트리밍 드라이브는 Drive 앱이 없으면 이용할 수 없다. 빈 값은 `config.json`의 프로젝트 상대경로 `outputs/daily_briefing.xlsx`를 쓴다. 저장소에 초기 Excel은 포함되지 않으므로 기존 운영 파일을 먼저 이전한다.
 
-`BRIEFING_CODEX_MODEL`은 계정이 실제 사용할 수 있는 모델을 지정한다. 기본은 config.json의 모델이다. 모델 목록에 보이는 것만으로 실행 권한이 검증된 것은 아니다. `scripts/codex_smoke.py`가 성공해야 한다. `BRIEFING_CODEX_PATH`, `BRIEFING_NODE_PATH`, `BRIEFING_CHROME_PATH`는 선택 사항이며 보통 PATH와 Playwright Chromium을 사용한다. Pretendard는 `assets/fonts/`에 포함돼 렌더링 때 로컬 로드된다.
+Claude 계정은 둘을 쓴다. `claude-saewon`은 CLI 기본 로그인(`~/.claude`), `claude-seungmin`은 별도 폴더(`~/.claude-seungmin`)에 로그인한다. `BRIEFING_ENGINE_ORDER`의 순서대로 시도하고 앞 계정이 실패(사용량 한도·인증·시간 초과·검증 실패)하면 다음 계정으로 넘어간다. 폴더는 `BRIEFING_CLAUDE_DIR_SEUNGMIN`, `BRIEFING_CLAUDE_DIR_SAEWON`으로 바꿀 수 있다. `scripts/claude_smoke.py`가 계정별 실제 호출을 확인한다. `BRIEFING_CLAUDE_PATH`, `BRIEFING_CLAUDE_MODEL`, `BRIEFING_NODE_PATH`, `BRIEFING_CHROME_PATH`는 선택 사항이며 보통 PATH와 Playwright Chromium을 사용한다. Pretendard는 `assets/fonts/`에 포함돼 렌더링 때 로컬 로드된다.
 
 ```sh
-codex login --device-auth
-codex login status
+claude auth login                                              # claude-saewon (기본 폴더)
+CLAUDE_CONFIG_DIR="$HOME/.claude-seungmin" claude auth login   # claude-seungmin
 python -m briefing.doctor
-python scripts/codex_smoke.py
+python scripts/claude_smoke.py
 python -m briefing bot-auth
 python -m briefing.runner                 # 조사·저장·렌더, Slack 발송 안 함
 python -m briefing.runner --deliver       # 같은 스냅샷으로 봇 전송까지
 python -m briefing status --date YYYY-MM-DD
 ```
 
-가상환경 Python을 사용한다. Windows의 실제 명령은 가이드에 있다. runner는 API 키를 AI 프로세스에 넘기지 않고 `forced_login_method="chatgpt"`를 적용한다. 사용량 소진·인증 실패·모델 접근 제한을 로그에 구분하고 유료 API로 전환하지 않는다. 계정 정책/사용량 한도는 여전히 적용된다.
+가상환경 Python을 사용한다. Windows의 실제 명령은 가이드에 있다. runner는 API 키를 AI 프로세스에 넘기지 않고 계정별 구독 로그인만 쓴다. 사용량 소진·인증 실패를 로그에 구분하고 유료 API로 전환하지 않는다. 계정 정책/사용량 한도는 여전히 적용된다.
 
 ## 연구와 시장 기준
 

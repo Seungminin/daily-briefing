@@ -74,30 +74,22 @@ class ReviewTests(unittest.TestCase):
         self.sheet.write_bytes(b'fake-image')
 
     @patch('shorts_agent.visual_qa._recent_visual_plans', return_value=[])
-    @patch('shorts_agent.visual_qa._codex_prefix', return_value=['codex.exe'])
-    @patch('shorts_agent.visual_qa.subprocess.run')
+    @patch('shorts_agent.engines.run_claude')
     @patch('shorts_agent.visual_qa._contact_sheets')
-    def test_semantic_fail_persists_review_from_independent_read_only_cli(self, contact, run, _prefix, _recent):
+    def test_semantic_fail_persists_review_from_independent_read_only_reviewer(self, contact, run, _recent):
         contact.return_value = [self.sheet]
 
-        def complete(command, **options):
-            self.assertIn('--ephemeral', command)
-            self.assertIn('--ignore-user-config', command)
-            self.assertIn('read-only', command)
-            self.assertIn('forced_login_method="chatgpt"', command)
-            self.assertIn(str(self.sheet), command)
-            self.assertIn('--image', command)
-            self.assertNotIn('OPENAI_API_KEY', options['env'])
-            self.assertIn('평균 정밀도 0.82.', options['input'])
-            self.assertIn('평균 정밀도를 비교합니다.', options['input'])
-            destination = Path(command[command.index('--output-last-message') + 1])
-            destination.write_text(json.dumps({'passed': False, 'problems': ['S01: AP 값이 서로 뒤바뀜.']}),
-                                   encoding='utf-8')
-            return subprocess.CompletedProcess(command, 0, '', '')
+        def complete(prompt, contract, workspace, **options):
+            self.assertEqual(options['tools'], ('Read',))
+            self.assertEqual(options['engine'], 'claude-seungmin')
+            self.assertIn(self.sheet.parent.resolve(), options['add_dirs'])
+            self.assertIn(str(self.sheet.resolve()), prompt)
+            self.assertIn('평균 정밀도 0.82.', prompt)
+            self.assertIn('평균 정밀도를 비교합니다.', prompt)
+            return {'passed': False, 'problems': ['S01: AP 값이 서로 뒤바뀜.']}, {'tools': {'Read': 1}}
 
         run.side_effect = complete
-        with patch.dict(os.environ, {'OPENAI_API_KEY': 'dummy'}):
-            report = review_render(STORY, self.directory, self.video, TIMELINE)
+        report = review_render(STORY, self.directory, self.video, TIMELINE, 'claude-seungmin')
         self.assertIs(report['passed'], False)
         self.assertEqual(report['problems'], ['S01: AP 값이 서로 뒤바뀜.'])
         self.assertEqual(report['video_sha256'], hashlib.sha256(b'encoded-demo').hexdigest())
@@ -106,18 +98,11 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
 
     @patch('shorts_agent.visual_qa._recent_visual_plans', return_value=[])
-    @patch('shorts_agent.visual_qa._codex_prefix', return_value=['codex.exe'])
-    @patch('shorts_agent.visual_qa.subprocess.run')
+    @patch('shorts_agent.engines.run_claude')
     @patch('shorts_agent.visual_qa._contact_sheets')
-    def test_invalid_or_incomplete_reviewer_result_raises(self, contact, run, _prefix, _recent):
+    def test_invalid_or_incomplete_reviewer_result_raises(self, contact, run, _recent):
         contact.return_value = [self.sheet]
-
-        def complete(command, **_options):
-            destination = Path(command[command.index('--output-last-message') + 1])
-            destination.write_text(json.dumps({'passed': False, 'problems': []}), encoding='utf-8')
-            return subprocess.CompletedProcess(command, 0, '', '')
-
-        run.side_effect = complete
+        run.return_value = ({'passed': False, 'problems': []}, {'tools': {'Read': 1}})
         with self.assertRaisesRegex(VisualQAError, 'verdict'):
             review_render(STORY, self.directory, self.video, TIMELINE)
         self.assertFalse((self.directory / 'visual-qa.json').exists())

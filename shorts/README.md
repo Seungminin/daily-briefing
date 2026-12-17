@@ -1,6 +1,6 @@
 # AI Research Shorts
 
-Windows에서 Drive의 연구 결과를 읽어 논문별 세로 영상을 만들고 `#daily-shorts`에서 검수받는 서비스다. Python과 Node 의존성, 작업 스케줄러, SQLite와 미디어 캐시는 모두 Shorts 전용이다. 오전 8시 30분 KST부터 Excel 저장 후 생성되는 `research_json/YYYY-MM-DD.json`을 매분 확인한다. 당일 JSON의 첫 번째 논문 한 편만 제작한다. 첫 논문이 중복이면 그날 제작을 건너뛴다. 오전 9시까지 파일을 읽지 못하거나 당일 연구 목록이 비어 있으면 `#daily-shorts`에 하루 한 번 알린다. 서비스가 오전 9시 이후 시작되고 당일 결과가 아직 처리되지 않았다면 시작할 때 한 번 확인한다. Codex는 기획, 실렌더 검수 및 수정에만 호출하며 논문 ID는 날짜를 넘겨 중복 제거한다.
+Windows에서 Drive의 연구 결과를 읽어 논문별 세로 영상을 만들고 `#daily-shorts`에서 검수받는 서비스다. Python과 Node 의존성, 작업 스케줄러, SQLite와 미디어 캐시는 모두 Shorts 전용이다. 오전 8시 30분 KST부터 Excel 저장 후 생성되는 `research_json/YYYY-MM-DD.json`을 매분 확인한다. 당일 JSON의 첫 번째 논문 한 편만 제작한다. 첫 논문이 중복이면 그날 제작을 건너뛴다. 오전 9시까지 파일을 읽지 못하거나 당일 연구 목록이 비어 있으면 `#daily-shorts`에 하루 한 번 알린다. 서비스가 오전 9시 이후 시작되고 당일 결과가 아직 처리되지 않았다면 시작할 때 한 번 확인한다. Claude CLI는 기획, 실렌더 검수 및 수정에만 호출하며 논문 ID는 날짜를 넘겨 중복 제거한다.
 
 ## Windows 설치와 샘플
 
@@ -15,7 +15,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File shorts/windows/Ins
 Copy-Item shorts/.env.example shorts/.env
 ```
 
-`shorts/.env`는 현재 Windows 운영 계정과 SYSTEM만 읽을 수 있게 파일 권한을 설정한다. `SHORTS_WORKBOOK`에는 기존 Drive의 Excel 절대 경로를 넣는다. 예약 실행에서 Codex나 Node가 PATH에 없다면 `SHORTS_CODEX_PATH`와 `SHORTS_NODE`에 실제 실행 파일의 절대 경로를 넣는다. Windows 운영 계정의 `codex login status`로 ChatGPT 로그인 상태를 확인한다. CLI에 사용자 설정을 로드하지 않고 ChatGPT 로그인 방식을 강제한다.
+`shorts/.env`는 현재 Windows 운영 계정과 SYSTEM만 읽을 수 있게 파일 권한을 설정한다. `SHORTS_WORKBOOK`에는 기존 Drive의 Excel 절대 경로를 넣는다. 예약 실행에서 Claude CLI나 Node가 PATH에 없다면 `SHORTS_CLAUDE_PATH`와 `SHORTS_NODE`에 실제 실행 파일의 절대 경로를 넣는다. 제작 엔진은 Claude 계정 둘이며 `SHORTS_ENGINE_ORDER=claude-saewon,claude-seungmin` 순서로 시도하고 실패하면 다음 계정으로 넘어간다. `claude-saewon`은 CLI 기본 로그인 폴더(`~\.claude`), `claude-seungmin`은 `~\.claude-seungmin`을 쓴다(`SHORTS_CLAUDE_DIR_<계정>`으로 변경). 각 폴더에서 `claude auth status`로 로그인 상태를 확인한다. CLI에 사용자 설정을 로드하지 않고 구독 로그인만 쓴다(API 키는 넘기지 않는다).
 
 ```powershell
 Set-Location shorts

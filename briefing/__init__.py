@@ -1,1 +1,1 @@
-"""Research and market briefing pipeline, orchestrated by Codex."""
+"""Research and market briefing pipeline, with editorial work done by the Claude CLI."""

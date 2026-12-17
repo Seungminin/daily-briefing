@@ -1,4 +1,4 @@
-"""연동 기능 테스트: Claude/Codex 상호 대체, 엔진 기록, 브리핑 완료 표시, 하루 편수, 공통 설정."""
+"""연동 기능 테스트: Claude 계정 간 상호 대체, 엔진 기록, 브리핑 완료 표시, 하루 편수, 공통 설정."""
 import json
 import os
 import subprocess
@@ -31,17 +31,48 @@ def claude_result(tools=('WebSearch', 'WebFetch'), **overrides):
     return subprocess.CompletedProcess([], 0, '\n'.join(json.dumps(event) for event in events), '')
 
 
+BOTH = 'claude-saewon,claude-seungmin'
+
+
 class EngineOrderTest(unittest.TestCase):
-    def test_default_is_codex_only(self):
+    def test_default_is_the_default_account_only(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop('SHORTS_ENGINE_ORDER', None)
-            self.assertEqual(engines.engine_order(), ['codex'])
+            self.assertEqual(engines.engine_order(), ['claude-saewon'])
 
     def test_configured_order_and_preferred_first(self):
+        with patch.dict(os.environ, {'SHORTS_ENGINE_ORDER': BOTH}):
+            self.assertEqual(engines.engine_order(), ['claude-saewon', 'claude-seungmin'])
+            self.assertEqual(engines.engine_order('claude-seungmin'), ['claude-seungmin', 'claude-saewon'])
+            self.assertEqual(engines.engine_order('unknown'), ['claude-saewon', 'claude-seungmin'])
+
+    def test_removed_and_renamed_engines_in_old_settings(self):
         with patch.dict(os.environ, {'SHORTS_ENGINE_ORDER': 'claude,codex'}):
-            self.assertEqual(engines.engine_order(), ['claude', 'codex'])
-            self.assertEqual(engines.engine_order('codex'), ['codex', 'claude'])
-            self.assertEqual(engines.engine_order('unknown'), ['claude', 'codex'])
+            self.assertEqual(engines.engine_order(), ['claude-saewon'])
+            self.assertEqual(engines.engine_order('codex'), ['claude-saewon'])
+        with patch.dict(os.environ, {'SHORTS_ENGINE_ORDER': 'claude-seungmin,claude'}):
+            self.assertEqual(engines.engine_order('claude'), ['claude-saewon', 'claude-seungmin'])
+
+
+class AccountEnvironmentTest(unittest.TestCase):
+    def test_each_account_gets_its_own_login_folder(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {
+                'SHORTS_CLAUDE_DIR_SEUNGMIN': temporary, 'CLAUDE_CONFIG_DIR': 'inherited',
+                'ANTHROPIC_API_KEY': 'no'}):
+            os.environ.pop('SHORTS_CLAUDE_DIR_SAEWON', None)
+            first, second = engines.claude_environment('claude-seungmin'), engines.claude_environment('claude-saewon')
+        self.assertEqual(first['CLAUDE_CONFIG_DIR'], temporary)
+        self.assertNotIn('CLAUDE_CONFIG_DIR', second)
+        self.assertNotIn('ANTHROPIC_API_KEY', first)
+
+    def test_account_that_never_logged_in_fails_as_authentication_without_a_call(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.dict(os.environ, {'SHORTS_CLAUDE_DIR_SEUNGMIN': str(Path(temporary) / 'missing')}), \
+                patch('shorts_agent.engines.claude_prefix', return_value=['claude']), \
+                patch('subprocess.run', side_effect=AssertionError('no call')):
+            with self.assertRaises(engines.EngineError) as raised:
+                engines.run_claude('p', {}, Path(temporary), timeout=5, engine='claude-seungmin')
+        self.assertEqual((raised.exception.kind, raised.exception.engine), ('authentication', 'claude-seungmin'))
 
 
 class ClaudeRunnerTest(unittest.TestCase):
@@ -56,7 +87,7 @@ class ClaudeRunnerTest(unittest.TestCase):
         with patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'should-not-pass', 'AZURE_SPEECH_KEY': 'x'}):
             (output, meta), run = self.run_with(claude_result(), require_search=True)
         self.assertEqual(output, {'ok': True})
-        self.assertEqual(meta['engine'], 'claude')
+        self.assertEqual(meta['engine'], 'claude-saewon')
         self.assertEqual(meta['searches'], 2)
         env = run.call_args.kwargs['env']
         self.assertNotIn('ANTHROPIC_API_KEY', env)
@@ -92,50 +123,53 @@ class ClaudeRunnerTest(unittest.TestCase):
 
 
 class FallbackTest(unittest.TestCase):
-    def test_claude_failure_falls_back_to_codex(self):
+    def test_first_account_failure_falls_back_to_the_other(self):
         calls = []
 
         def fake(item, directory, *, feedback, previous, engine):
             calls.append(engine)
-            if engine == 'claude':
-                raise engines.EngineError('claude', 'usage_limit', 'limit')
+            if engine == 'claude-saewon':
+                raise engines.EngineError(engine, 'usage_limit', 'limit')
             return {'title': 'ok'}
 
         with tempfile.TemporaryDirectory() as temporary, \
-                patch.dict(os.environ, {'SHORTS_ENGINE_ORDER': 'claude,codex'}), \
+                patch.dict(os.environ, {'SHORTS_ENGINE_ORDER': BOTH}), \
                 patch('shorts_agent.editorial.build_story', side_effect=fake):
             story, engine = build_story_any({'source_url': 'x'}, Path(temporary))
-        self.assertEqual((story, engine, calls), ({'title': 'ok'}, 'codex', ['claude', 'codex']))
+        self.assertEqual((story, engine, calls),
+                         ({'title': 'ok'}, 'claude-seungmin', ['claude-saewon', 'claude-seungmin']))
 
-    def test_codex_failure_falls_back_to_claude_when_codex_is_preferred(self):
+    def test_preferred_account_failure_falls_back_to_the_first(self):
         def fake(item, directory, *, feedback, previous, engine):
-            if engine == 'codex':
-                raise RuntimeError('Codex usage limit reached')
+            if engine == 'claude-seungmin':
+                raise RuntimeError('usage limit reached')
             return {'title': engine}
 
         with tempfile.TemporaryDirectory() as temporary, \
-                patch.dict(os.environ, {'SHORTS_ENGINE_ORDER': 'claude,codex'}), \
+                patch.dict(os.environ, {'SHORTS_ENGINE_ORDER': BOTH}), \
                 patch('shorts_agent.editorial.build_story', side_effect=fake):
-            story, engine = build_story_any({'source_url': 'x'}, Path(temporary), preferred='codex')
-        self.assertEqual(engine, 'claude')
+            story, engine = build_story_any({'source_url': 'x'}, Path(temporary), preferred='claude-seungmin')
+        self.assertEqual(engine, 'claude-saewon')
 
     def test_all_engines_failing_raises_with_both_reasons(self):
         with tempfile.TemporaryDirectory() as temporary, \
-                patch.dict(os.environ, {'SHORTS_ENGINE_ORDER': 'claude,codex'}), \
+                patch.dict(os.environ, {'SHORTS_ENGINE_ORDER': BOTH}), \
                 patch('shorts_agent.editorial.build_story', side_effect=RuntimeError('down')):
             with self.assertRaises(RuntimeError) as raised:
                 build_story_any({'source_url': 'x'}, Path(temporary))
-        self.assertIn('claude: down', str(raised.exception))
-        self.assertIn('codex: down', str(raised.exception))
+        self.assertIn('claude-saewon: down', str(raised.exception))
+        self.assertIn('claude-seungmin: down', str(raised.exception))
 
     def test_engine_record_is_read_back_for_revisions(self):
         with tempfile.TemporaryDirectory() as temporary:
             v1 = Path(temporary) / 'v1'
-            engines.record_engine(v1, story='codex')
-            engines.record_engine(v1, visual_qa='claude')
-            self.assertEqual(engines.read_engine(v1), 'codex')
-            self.assertEqual(engines.read_engine(v1, 'visual_qa'), 'claude')
+            engines.record_engine(v1, story='claude-seungmin')
+            engines.record_engine(v1, visual_qa='claude')  # 계정 분리 전 기록
+            self.assertEqual(engines.read_engine(v1), 'claude-seungmin')
+            self.assertEqual(engines.read_engine(v1, 'visual_qa'), 'claude-saewon')
             self.assertIsNone(engines.read_engine(Path(temporary) / 'v2'))
+            engines.record_engine(v1, story='codex')  # 없어진 엔진의 옛 기록은 선호 엔진이 되지 않는다
+            self.assertIsNone(engines.read_engine(v1))
 
 
 class IntakeTest(unittest.TestCase):
@@ -319,12 +353,6 @@ class TargetedRepairTest(unittest.TestCase):
         self.assertNotIn('media_sources', story['youtube'])
         self.assertNotIn('youtube_visibility', story)
 
-    def test_codex_repair_command_has_no_search(self):
-        from shorts_agent import editorial
-        with patch.object(editorial, '_codex_prefix', return_value=['codex']):
-            self.assertNotIn('--search', editorial._codex_command(Path('.'), Path('o.json'), search=False))
-            self.assertIn('--search', editorial._codex_command(Path('.'), Path('o.json')))
-
     def test_repair_is_off_by_default_and_falls_back_on_failure(self):
         from shorts_agent.service import Worker
         job = {'video_id': 'v', 'version': 1, 'retry_count': 1, 'item': PAPERS[0]}
@@ -363,15 +391,15 @@ class RevisionRepairTest(unittest.TestCase):
         from shorts_agent import editorial
         calls = []
 
-        def fake(item, directory, previous, findings, engine='codex', revision=False):
+        def fake(item, directory, previous, findings, engine=None, revision=False):
             calls.append(engine)
             return editorial._restore_fixed(previous, dict(previous), revision)
 
-        with patch.dict(os.environ, {'SHORTS_ENGINE_ORDER': 'claude,codex'}), \
+        with patch.dict(os.environ, {'SHORTS_ENGINE_ORDER': BOTH}), \
                 patch.object(editorial, 'repair_story', side_effect=fake):
             with self.assertRaises(editorial.RepairUnchanged):
                 editorial.repair_story_any(PAPERS[0], Path('.'), self.PREVIOUS, '다른 결과를 소개해 주세요', revision=True)
-        self.assertEqual(calls, ['claude'])
+        self.assertEqual(calls, ['claude-saewon'])
 
     def test_revision_repair_needs_its_own_setting(self):
         from shorts_agent.service import Worker
